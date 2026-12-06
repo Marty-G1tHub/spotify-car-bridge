@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">SpotifyCarBridge</string>
+    <string name="xposed_description">让 OPPO Car+ 把 Spotify 当作认证媒体应用并使用车机媒体布局。仅作用于 com.oplus.ocar 与 com.spotify.music，平时不影响 Spotify，不修改任何应用签名。</string>
+</resources>

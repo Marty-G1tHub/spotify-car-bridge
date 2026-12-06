@@ -1,0 +1,82 @@
+# SpotifyCarBridge
+
+`v1.0.0` / `versionCode 10000`
+
+面向 OPPO Car+ 与 Spotify 的 LSPosed 媒体浏览与同步歌词互操作桥接模块。模块在已安装的 Car+ 与 Spotify 进程内做结构适配，让车机把 Spotify 当作认证媒体应用，并显示车机媒体布局与同步歌词。
+
+## 核心能力
+
+- 认证媒体列表注入与结构适配，不篡改应用签名。
+- 动态选取已启用且已导出的 Spotify `MediaBrowserService` 作为服务路由。
+- 基于调用方包名，并用 `PackageManager.getPackagesForUid` 核对 UID 实际拥有的包，对 `onGetRoot` 所在信任路径做局部兼容放行。
+- Car+ 车机四菜单双参数兼容，同时支持 13 参与 14 参 `HomeConfig`。
+- Car+ 歌词 UI 白名单跨版本结构解锁，适配普通与沉浸式 `LrcView`。
+- 主动同步歌词拉取：仅使用 LRCLIB 公开接口；进程内最多缓存 32 首，时间戳规范为 3 位毫秒；已有的原生被动捕获优先保留。
+- 车机迷你控制胶囊左移、循环 / 随机切换，以及原生收藏状态桥接。
+
+## 产品边界与明确不做（Non-Goals & Boundaries）
+
+### 作用域限制
+
+LSPosed 作用域仅限 `com.oplus.ocar` 与 `com.spotify.music`。模块本身声明零 Android 权限，不修改原版 APK，不重签、不替换系统或应用签名，也不影响日常手机端 Spotify 使用。在 LSPosed 中禁用或卸载本模块后，两个应用回到各自原有行为。
+
+### 明确不做
+
+- 不用于破解或绕过 Spotify Premium、DRM、广告或账号限制。
+- 不解密音频流。
+- 不调用 Spotify 私有 HTTP 接口，不读取账号凭据或 Token。
+- 不伪装、不盗用其他音乐应用的包名、AppID 或 Secret。
+- 不采集、不落盘、不上报任何用户隐私、听歌记录或设备硬件标识。
+- 不承诺适配非 OPPO Car+ 车机系统，也不保证永久兼容上游应用未来的破坏性更新。
+
+### 外网请求透明声明
+
+仅当车机连接播放并发生切歌，且进程内歌词缓存未命中时，后台才向公开歌词接口 `https://lrclib.net` 发送曲目名、歌手、专辑与时长参数。请求不含用户 ID、账号 Token 或设备信息。拉到的歌词只放在进程内存缓存中（最多 32 首，15 分钟过期），不写入磁盘。
+
+## 兼容环境
+
+- Android 10 及以上（API 29+，`minSdk 29`，`targetSdk 35`）
+- LSPosed（`libxposed API 100+`；模块元数据声明 `minApiVersion=100`）
+- 实测已验证版本范围：OPPO Car+ `17.32.x` / `17.33.1` / `17.33.2`，Spotify `9.2.x`
+
+其他车机系统、其他 Spotify 渠道包，以及上述范围之外的版本，不在本仓库的兼容承诺内。
+
+## 安装与使用
+
+1. 安装与当前版本匹配的 LSPosed，并保持 Zygisk 或你所用的 LSPosed 运行方式已生效。
+2. 安装本模块 APK。
+3. 在 LSPosed 中启用 SpotifyCarBridge，作用域只勾选 `com.oplus.ocar` 与 `com.spotify.music`。不要把作用域扩到其他应用。
+4. 强制停止或重启 Car+ 与 Spotify 进程，必要时重启设备，使作用域生效。
+5. 连接车机后从 Car+ 打开 Spotify。手机上单独打开 Spotify 时，不应依赖本模块。
+
+模块不申请 Android 权限。若 LSPosed 作用域未包含上述两个包，桥接不会工作。
+
+## 自行构建
+
+需要 JDK 17 与 Android SDK（`compileSdk 35`，Build-Tools `34.0.0`）。POSIX 环境使用仓库自带的 `gradlew`：
+
+```sh
+./gradlew :module:testReleaseUnitTest :module:testDebugUnitTest :module:assembleRelease --no-daemon
+```
+
+未提供签名配置时，`assembleRelease` 产出未签名包。需要签名时：
+
+1. 复制 `keystore.properties.example` 为 `keystore.properties`（该文件已被 `.gitignore` 忽略）。
+2. 在副本中填写 `storeFile`、`storePassword`、`keyAlias`、`keyPassword`。`storeFile` 可写绝对路径；相对路径相对 `keystore.properties` 所在目录解析，而不是相对 `module/`。
+3. 构建时传入：
+
+```sh
+./gradlew :module:assembleRelease --no-daemon -Pkeystore.config=keystore.properties
+```
+
+不要把 `keystore.properties`、`*.jks` 或 `*.keystore` 提交进仓库。可选环境变量 `SCB_BUILD_ROOT` 指向仓库外的目录时，Gradle 会把构建输出写到该目录，而不是写进源码树。
+
+## 卸载与回滚
+
+在 LSPosed 中禁用 SpotifyCarBridge，或直接卸载模块 APK，然后重启 Car+ 与 Spotify 进程（或重启设备）。这会完整恢复原有行为。不需要清除 Spotify 或 Car+ 的应用数据，模块也不在应用私有目录保存歌词或账号数据。
+
+## 免责声明
+
+本项目仅供个人设备上的互操作与学习研究。使用者自行承担安装、作用域配置和上游版本变化带来的风险。Spotify、OPPO、Car+、LSPosed 及相关名称与商标归各自权利人所有。本仓库与这些权利人没有关联，也不表示获得其认可或授权。
+
+许可证见 [LICENSE](LICENSE)。安全与隐私边界见 [SECURITY.md](SECURITY.md)。
