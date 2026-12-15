@@ -14,6 +14,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicReference;
@@ -63,13 +64,18 @@ final class ActiveLyricsFetcher {
     private final AtomicReference<String> latestRequestedUri = new AtomicReference<>();
 
     ActiveLyricsFetcher(BiConsumer<String, LyricsValue> sink, Consumer<String> log) {
-        this.sink = sink;
-        this.log = SafeLog.wrap(log);
-        this.executor = Executors.newSingleThreadExecutor(r -> {
+        this(sink, log, Executors.newSingleThreadExecutor(r -> {
             Thread t = new Thread(r, "scb-active-lyrics");
             t.setDaemon(true);
             return t;
-        });
+        }));
+    }
+
+    ActiveLyricsFetcher(BiConsumer<String, LyricsValue> sink, Consumer<String> log,
+                        ExecutorService executor) {
+        this.sink = sink;
+        this.log = SafeLog.wrap(log);
+        this.executor = executor;
     }
 
     void requestIfNeeded(String uri, String title, String artist, String album, long durationMs) {
@@ -78,6 +84,7 @@ final class ActiveLyricsFetcher {
         String cleanArtist = artist == null ? "" : artist.trim();
         if (cleanTitle.isEmpty() || cleanArtist.isEmpty()) return;
         long now = System.nanoTime() / 1_000_000L;
+        latestRequestedUri.set(uri);
         synchronized (attempts) {
             Long prev = attempts.get(uri);
             if (prev != null && now >= prev && (now - prev) < RETRY_COOLDOWN_MS) {
@@ -89,10 +96,9 @@ final class ActiveLyricsFetcher {
                 attempts.remove(attempts.keySet().iterator().next());
             }
         }
-        latestRequestedUri.set(uri);
         String cleanAlbum = album == null ? "" : album.trim();
         try {
-            executor.execute(() -> fetch(uri, cleanTitle, cleanArtist, cleanAlbum, durationMs));
+            executor.execute(() -> fetch(uri, cleanTitle, cleanArtist, cleanAlbum, durationMs, now));
         } catch (Throwable ignored) {
             // Never disrupt playback.
         }
@@ -103,8 +109,18 @@ final class ActiveLyricsFetcher {
         return latest != null && !latest.equals(uri);
     }
 
-    private void fetch(String uri, String title, String artist, String album, long durationMs) {
-        if (isSuperseded(uri)) return;
+    private boolean releaseCooldownIfSuperseded(String uri, long attemptTime) {
+        if (!isSuperseded(uri)) return false;
+        synchronized (attempts) {
+            if (Objects.equals(attempts.get(uri), attemptTime)) {
+                attempts.remove(uri);
+            }
+        }
+        return true;
+    }
+
+    private void fetch(String uri, String title, String artist, String album, long durationMs, long attemptTime) {
+        if (releaseCooldownIfSuperseded(uri, attemptTime)) return;
         try {
             if (notes.allow("FETCH")) {
                 log.accept("LYRICS_ACTIVE fetching=true source=lrclib (no URI/text)");
@@ -112,7 +128,7 @@ final class ActiveLyricsFetcher {
             // 1) Exact match via /api/get
             LyricsValue value = queryGet(uri, title, artist, album, durationMs);
             String source = "get";
-            if (isSuperseded(uri)) return;
+            if (releaseCooldownIfSuperseded(uri, attemptTime)) return;
             // 2) Fallback via /api/search with cleaned title + primary artist
             if (value == null || value.whole == null) {
                 LyricsValue searched = querySearch(uri, title, artist, durationMs);
@@ -121,7 +137,7 @@ final class ActiveLyricsFetcher {
                     source = "search";
                 }
             }
-            if (isSuperseded(uri)) return;
+            if (releaseCooldownIfSuperseded(uri, attemptTime)) return;
             // 3) Third-level fallback via /api/search?q=<title> <artist>
             if (value == null || value.whole == null) {
                 LyricsValue searchedQ = queryFullTextSearch(uri, title, artist, durationMs);
@@ -130,7 +146,7 @@ final class ActiveLyricsFetcher {
                     source = "search_q";
                 }
             }
-            if (isSuperseded(uri)) return;
+            if (releaseCooldownIfSuperseded(uri, attemptTime)) return;
             if (value != null) {
                 sink.accept(uri, value);
                 if (notes.allow("HIT")) {

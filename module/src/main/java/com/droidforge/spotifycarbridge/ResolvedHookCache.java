@@ -141,7 +141,7 @@ final class ResolvedHookCache {
         }
     }
 
-    private static synchronized Properties loadOrFresh(File cacheFile, File apk, int moduleVersionCode) {
+    private static Properties loadOrFresh(File cacheFile, File apk, int moduleVersionCode) {
         Properties existing = loadMatching(cacheFile, apk, moduleVersionCode);
         if (existing != null) return existing;
         Properties p = new Properties();
@@ -152,7 +152,7 @@ final class ResolvedHookCache {
         return p;
     }
 
-    private static synchronized void saveAtomic(File cacheFile, Properties p) {
+    private static void saveAtomic(File cacheFile, Properties p) {
         try {
             File parent = cacheFile.getParentFile();
             if (parent != null && !parent.exists()) {
