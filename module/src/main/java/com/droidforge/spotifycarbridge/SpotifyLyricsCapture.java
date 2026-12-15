@@ -8,13 +8,21 @@ final class SpotifyLyricsCapture {
  private final Constructor<?> entity;
  private final Class<?> line;
  private final Field time,text;
+ private final String entityClassName,lineClassName;
  private final Consumer<String> log;
  private int notes;
  private synchronized void note(String message){if(notes<25){notes++;log.accept(message);}}
  SpotifyLyricsCapture(File apk,ClassLoader cl,Consumer<String> log)throws Exception {
-  this.log=SafeLog.wrap(log);LyricsShapeDex.Result scan=LyricsShapeDex.scan(apk);
-  if(scan.entity.size()!=1||scan.lines().size()!=1)throw new IllegalStateException("lyrics shapes entity="+scan.entity.size()+" line="+scan.lines().size());
-  Class<?> data=cl.loadClass(scan.entity.iterator().next());line=cl.loadClass(scan.lines().iterator().next());
+  this(LyricsShapeDex.scan(apk),cl,log);
+ }
+ SpotifyLyricsCapture(LyricsShapeDex.Result scan,ClassLoader cl,Consumer<String> log)throws Exception {
+  this(extractUnique(scan),cl,log);
+ }
+ SpotifyLyricsCapture(ResolvedHookCache.CachedLocalLyrics cached,ClassLoader cl,Consumer<String> log)throws Exception {
+  this.log=SafeLog.wrap(log);
+  if(cached==null||cached.entityClass==null||cached.lineClass==null)throw new IllegalStateException("lyrics cached coordinates missing");
+  this.entityClassName=cached.entityClass;this.lineClassName=cached.lineClass;
+  Class<?> data=cl.loadClass(cached.entityClass);line=cl.loadClass(cached.lineClass);
   Constructor<?> found=null;for(Constructor<?> c:data.getDeclaredConstructors()){Class<?>[] t=c.getParameterTypes();if(t.length==9&&t[0]==String.class&&t[1]==List.class&&t[2]==int.class&&t[3]==List.class&&t[4]==String.class&&t[5]==boolean.class){if(found!=null)throw new IllegalStateException("lyrics entity constructor ambiguous");found=c;}}
   if(found==null)throw new NoSuchMethodException("lyrics entity constructor");entity=found;entity.setAccessible(true);
   int fields=0;for(Field f:data.getDeclaredFields())if(!Modifier.isStatic(f.getModifiers()))fields++;if(fields!=9)throw new IllegalStateException("entity field shape");
@@ -28,6 +36,11 @@ final class SpotifyLyricsCapture {
   if(name==null)throw new NoSuchMethodException("serial name");name.setAccessible(true);
   if(!"com.spotify.lyrics.offlineimpl.database.LyricsDatabaseEntity.Line".equals(name.invoke(descriptor)))throw new IllegalStateException("not Spotify lyrics lines");
  }
+ private static ResolvedHookCache.CachedLocalLyrics extractUnique(LyricsShapeDex.Result scan){
+  if(scan==null||scan.entity.size()!=1||scan.lines().size()!=1)throw new IllegalStateException("lyrics shapes entity="+(scan==null?0:scan.entity.size())+" line="+(scan==null?0:scan.lines().size()));
+  return new ResolvedHookCache.CachedLocalLyrics(scan.entity.iterator().next(),scan.lines().iterator().next());
+ }
+ ResolvedHookCache.CachedLocalLyrics toCached(){return new ResolvedHookCache.CachedLocalLyrics(entityClassName,lineClassName);}
  void install(HookGroup036.Installer installer,SpotifyCollectionRelay relay){HookGroup036 group=new HookGroup036(installer);
   try{group.add(entity,chain->{Object out=chain.proceed();String uri=null;try{
     uri=(String)chain.getArg(0);List<?> source=(List<?>)chain.getArg(1);int sync=((Number)chain.getArg(2)).intValue();

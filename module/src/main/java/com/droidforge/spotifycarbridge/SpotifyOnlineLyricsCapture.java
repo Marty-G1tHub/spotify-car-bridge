@@ -5,42 +5,122 @@ import java.io.File;import java.lang.reflect.*;import java.util.*;import java.ut
 final class SpotifyOnlineLyricsCapture {
  private final Method request;private final Class<?> root,payload,line;private final Field payloadField,lines,sync,language,cap,time,text;
  private final File sourceApk;private final ClassLoader loader;private final OnlineLyricsDex.Plan normalPlan;
+ private final ResolvedHookCache.CachedOnlineLyrics cachedOnline;
+ private final ResolvedHookCache.CachedUiLyrics preloadedUi;
+ private final Consumer<ResolvedHookCache.CachedUiLyrics> uiCacheWriter;
  private Method uiConsumer;private Class<?> uiModel;private Field uiUri,uiRoot;
+ private ResolvedHookCache.CachedUiLyrics verifiedUi;
  private final StageNotes uiNotes=new StageNotes(12,"RESULT","SKIP","ERROR");
  private final RxLoadedObserver rx;private final LyricsRequestGate requests=new LyricsRequestGate();private final Consumer<String> log;
  private final StageNotes notes=new StageNotes(8,"REQUEST","RESULT","SKIP","ERROR","STALE");
  private void note(String stage,String msg){if(notes.allow(stage))log.accept("LYRICS_ONLINE "+msg);}
  SpotifyOnlineLyricsCapture(File apk,ClassLoader cl,Consumer<String> sink)throws Exception{
-  sourceApk=apk;loader=cl;log=SafeLog.wrap(sink);OnlineLyricsDex.Result result;
-  try{result=OnlineLyricsDex.scan(apk);}catch(Exception e){log.accept("LYRICS_ONLINE_SCAN_SKIP type="+e.getClass().getSimpleName());throw e;}
+  this(scanOrLog(apk,sink),apk,cl,sink,null,null);
+ }
+ SpotifyOnlineLyricsCapture(OnlineLyricsDex.Result result,File apk,ClassLoader cl,Consumer<String> sink,
+                            ResolvedHookCache.CachedUiLyrics cachedUi,
+                            Consumer<ResolvedHookCache.CachedUiLyrics> uiWriter)throws Exception{
+  sourceApk=apk;loader=cl;log=SafeLog.wrap(sink);preloadedUi=cachedUi;uiCacheWriter=uiWriter;
   OnlineLyricsDex.Plan p;try{p=OnlineLyricsDex.resolve(result);}catch(IllegalStateException e){log.accept("LYRICS_ONLINE_PLAN_SKIP "+e.getMessage());throw e;}
   log.accept("LYRICS_ONLINE_PLAN_OK unique normal request; sync/cap enum semantics statically proven; constructor roles bound");
-  normalPlan=p;root=cl.loadClass(OnlineLyricsDex.binary(p.root));payload=cl.loadClass(OnlineLyricsDex.binary(p.payload.method.owner));line=cl.loadClass(OnlineLyricsDex.binary(p.line.method.owner));
+  normalPlan=p;
+  cachedOnline=toCachedOnline(p);
+  root=cl.loadClass(cachedOnline.rootClass);payload=cl.loadClass(cachedOnline.payloadClass);line=cl.loadClass(cachedOnline.lineClass);
   Class<?> parcel=cl.loadClass("android.os.Parcelable");if(!parcel.isAssignableFrom(root)||!parcel.isAssignableFrom(payload)||!parcel.isAssignableFrom(line))throw new IllegalStateException("online Parcelable relationship");
-  payloadField=bind(p.payloadField,cl);if(payloadField.getDeclaringClass()!=root||payloadField.getType()!=payload)throw new IllegalStateException("online root payload binding");
-  lines=bind(p.payload.fields.get(0),cl);sync=bind(p.payload.fields.get(1),cl);language=bind(p.payload.fields.get(3),cl);cap=bind(p.payload.fields.get(7),cl);time=bind(p.line.fields.get(0),cl);text=bind(p.line.fields.get(1),cl);
+  payloadField=bind(cachedOnline.payloadField,cl);if(payloadField.getDeclaringClass()!=root||payloadField.getType()!=payload)throw new IllegalStateException("online root payload binding");
+  lines=bind(cachedOnline.linesField,cl);sync=bind(cachedOnline.syncField,cl);language=bind(cachedOnline.languageField,cl);cap=bind(cachedOnline.capField,cl);time=bind(cachedOnline.timeField,cl);text=bind(cachedOnline.textField,cl);
   if(!List.class.isAssignableFrom(lines.getType())||sync.getType()!=int.class||cap.getType()!=int.class||language.getType()!=String.class||time.getType()!=long.class||text.getType()!=String.class)throw new IllegalStateException("online field roles");
-  Class<?> owner=cl.loadClass(OnlineLyricsDex.binary(p.request.owner));Class<?> context=cl.loadClass(OnlineLyricsDex.binary(p.request.args.get(2)));
-  request=owner.getDeclaredMethod(p.request.name,String.class,String.class,context,String.class);rx=new RxLoadedObserver(cl);
+  Class<?> owner=cl.loadClass(cachedOnline.requestOwner);Class<?> context=cl.loadClass(cachedOnline.requestContextClass);
+  request=owner.getDeclaredMethod(cachedOnline.requestName,String.class,String.class,context,String.class);rx=new RxLoadedObserver(cl);
   if(Modifier.isStatic(request.getModifiers())||request.getReturnType()!=rx.single)throw new IllegalStateException("normal request signature");request.setAccessible(true);
-
+ }
+ SpotifyOnlineLyricsCapture(ResolvedHookCache.CachedOnlineLyrics cached,
+                            ResolvedHookCache.CachedUiLyrics cachedUi,
+                            File apk,ClassLoader cl,Consumer<String> sink,
+                            Consumer<ResolvedHookCache.CachedUiLyrics> uiWriter)throws Exception{
+  sourceApk=apk;loader=cl;log=SafeLog.wrap(sink);normalPlan=null;preloadedUi=cachedUi;uiCacheWriter=uiWriter;
+  if(cached==null)throw new IllegalStateException("online cached coordinates missing");
+  cachedOnline=cached;
+  root=cl.loadClass(cached.rootClass);payload=cl.loadClass(cached.payloadClass);line=cl.loadClass(cached.lineClass);
+  Class<?> parcel=cl.loadClass("android.os.Parcelable");if(!parcel.isAssignableFrom(root)||!parcel.isAssignableFrom(payload)||!parcel.isAssignableFrom(line))throw new IllegalStateException("online Parcelable relationship");
+  payloadField=bind(cached.payloadField,cl);if(payloadField.getDeclaringClass()!=root||payloadField.getType()!=payload)throw new IllegalStateException("online root payload binding");
+  lines=bind(cached.linesField,cl);sync=bind(cached.syncField,cl);language=bind(cached.languageField,cl);cap=bind(cached.capField,cl);time=bind(cached.timeField,cl);text=bind(cached.textField,cl);
+  if(!List.class.isAssignableFrom(lines.getType())||sync.getType()!=int.class||cap.getType()!=int.class||language.getType()!=String.class||time.getType()!=long.class||text.getType()!=String.class)throw new IllegalStateException("online field roles");
+  Class<?> owner=cl.loadClass(cached.requestOwner);Class<?> context=cl.loadClass(cached.requestContextClass);
+  request=owner.getDeclaredMethod(cached.requestName,String.class,String.class,context,String.class);rx=new RxLoadedObserver(cl);
+  if(Modifier.isStatic(request.getModifiers())||request.getReturnType()!=rx.single)throw new IllegalStateException("normal request signature");request.setAccessible(true);
+ }
+ ResolvedHookCache.CachedOnlineLyrics toCachedOnline(){return cachedOnline;}
+ ResolvedHookCache.CachedUiLyrics toCachedUi(){return verifiedUi;}
+ private static OnlineLyricsDex.Result scanOrLog(File apk,Consumer<String> sink)throws Exception{
+  try{return OnlineLyricsDex.scan(apk);}catch(Exception e){SafeLog.wrap(sink).accept("LYRICS_ONLINE_SCAN_SKIP type="+e.getClass().getSimpleName());throw e;}
+ }
+ private static ResolvedHookCache.CachedOnlineLyrics toCachedOnline(OnlineLyricsDex.Plan p){
+  if(p==null||p.payloadField==null||p.payload.fields.size()<8||p.line.fields.size()<2||p.request.args.size()<3)throw new IllegalStateException("missing constructor field flow");
+  return new ResolvedHookCache.CachedOnlineLyrics(
+   OnlineLyricsDex.binary(p.root),
+   OnlineLyricsDex.binary(p.payload.method.owner),
+   OnlineLyricsDex.binary(p.line.method.owner),
+   encodeField(p.payloadField),
+   encodeField(p.payload.fields.get(0)),
+   encodeField(p.payload.fields.get(1)),
+   encodeField(p.payload.fields.get(3)),
+   encodeField(p.payload.fields.get(7)),
+   encodeField(p.line.fields.get(0)),
+   encodeField(p.line.fields.get(1)),
+   OnlineLyricsDex.binary(p.request.owner),
+   p.request.name,
+   OnlineLyricsDex.binary(p.request.args.get(2)));
+ }
+ private static String encodeField(OnlineLyricsDex.Field f){
+  if(f==null)throw new IllegalStateException("missing constructor field flow");
+  return OnlineLyricsDex.binary(f.owner)+"#"+f.name;
  }
  /** Optional UI discovery must never delay installation of the already-bound normal observer. */
  private void prepareUi(){
-  File apk=sourceApk;ClassLoader cl=loader;OnlineLyricsDex.Plan p=normalPlan;
+  ClassLoader cl=loader;
+  if(preloadedUi!=null){
+   try{
+    bindUi(preloadedUi,cl);
+    log.accept("LYRICS_UI_CACHE_HIT fullscreen normal/cache result verified by reflection");
+    return;
+   }catch(Throwable t){
+    log.accept("LYRICS_UI_CACHE_STALE "+t.getClass().getSimpleName()+"; falling back to scan");
+   }
+  }
+  File apk=sourceApk;OnlineLyricsDex.Plan p=normalPlan;
+  if(p==null){
+   try{p=OnlineLyricsDex.resolve(OnlineLyricsDex.scan(apk));}
+   catch(Throwable t){log.accept("LYRICS_UI_PLAN_SKIP "+t.getClass().getSimpleName()+" "+t.getMessage()+"; normal request observer retained");return;}
+  }
   // Separate optional group: the phone fullscreen UI may reuse cached lyrics and never call request.
   try{FullScreenLyricsDex.Plan ui=FullScreenLyricsDex.scan(apk,p);
-   Class<?> model=cl.loadClass(OnlineLyricsDex.binary(ui.model.method.owner));
-   Field uri=bind(ui.model.fields.get(0),cl),body=bind(ui.model.fields.get(1),cl);
-   if(uri.getType()!=String.class||body.getType()!=root||!Modifier.isFinal(uri.getModifiers())||!Modifier.isFinal(body.getModifiers()))throw new IllegalStateException("fullscreen result field semantics");
-   Class<?> ownerUi=cl.loadClass(OnlineLyricsDex.binary(ui.consumer.owner));Method consumer=ownerUi.getDeclaredMethod(ui.consumer.name,Object.class);
-   if(Modifier.isStatic(consumer.getModifiers())||consumer.getReturnType()!=Object.class)throw new IllegalStateException("fullscreen consumer signature");consumer.setAccessible(true);
-   // Publish bindings only after all fields/methods are validated.
-   uiModel=model;uiUri=uri;uiRoot=body;uiConsumer=consumer;
+   ResolvedHookCache.CachedUiLyrics coords=new ResolvedHookCache.CachedUiLyrics(
+    OnlineLyricsDex.binary(ui.model.method.owner),
+    encodeField(ui.model.fields.get(0)),
+    encodeField(ui.model.fields.get(1)),
+    OnlineLyricsDex.binary(ui.consumer.owner),
+    ui.consumer.name);
+   bindUi(coords,cl);
+   if(uiCacheWriter!=null)uiCacheWriter.accept(coords);
    log.accept("LYRICS_UI_PLAN_OK unique fullscreen normal/cache result; request-URI field flow + loaded-root wrapper proven");
   }catch(Throwable t){log.accept("LYRICS_UI_PLAN_SKIP "+t.getClass().getSimpleName()+" "+t.getMessage()+"; normal request observer retained");}
  }
- private static Field bind(OnlineLyricsDex.Field f,ClassLoader cl)throws Exception{if(f==null)throw new IllegalStateException("missing constructor field flow");Class<?> owner=cl.loadClass(OnlineLyricsDex.binary(f.owner));Field out=owner.getDeclaredField(f.name);if(Modifier.isStatic(out.getModifiers()))throw new IllegalStateException("static lyrics field");out.setAccessible(true);return out;}
+ private void bindUi(ResolvedHookCache.CachedUiLyrics coords,ClassLoader cl)throws Exception{
+  Class<?> model=cl.loadClass(coords.modelClass);
+  Field uri=bind(coords.uriField,cl),body=bind(coords.rootField,cl);
+  if(uri.getDeclaringClass()!=model||body.getDeclaringClass()!=model||uri.getType()!=String.class||body.getType()!=root||!Modifier.isFinal(uri.getModifiers())||!Modifier.isFinal(body.getModifiers()))throw new IllegalStateException("fullscreen result field semantics");
+  Class<?> ownerUi=cl.loadClass(coords.consumerOwner);Method consumer=ownerUi.getDeclaredMethod(coords.consumerName,Object.class);
+  if(Modifier.isStatic(consumer.getModifiers())||consumer.getReturnType()!=Object.class)throw new IllegalStateException("fullscreen consumer signature");consumer.setAccessible(true);
+  // Publish bindings only after all fields/methods are validated.
+  uiModel=model;uiUri=uri;uiRoot=body;uiConsumer=consumer;verifiedUi=coords;
+ }
+ private static Field bind(String encoded,ClassLoader cl)throws Exception{
+  if(encoded==null)throw new IllegalStateException("missing constructor field flow");
+  int sep=encoded.indexOf('#');if(sep<=0||sep>=encoded.length()-1)throw new IllegalStateException("malformed cached field");
+  Class<?> owner=cl.loadClass(encoded.substring(0,sep));Field out=owner.getDeclaredField(encoded.substring(sep+1));
+  if(Modifier.isStatic(out.getModifiers()))throw new IllegalStateException("static lyrics field");out.setAccessible(true);return out;
+ }
  void install(HookGroup036.Installer installer,SpotifyCollectionRelay relay){HookGroup036 group=new HookGroup036(installer);try{
   group.add(request,chain->{Object original=chain.proceed();try{
    Object arg=chain.getArg(0);if(!(arg instanceof String)||!CollectionPolicy.track((String)arg)){note("SKIP","requestTrackValid=false unchanged=true");return original;}

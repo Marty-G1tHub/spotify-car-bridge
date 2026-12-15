@@ -178,18 +178,90 @@ public class SpotifyCarBridgeModule extends XposedModule {
         ApplicationInfo ai=param.getApplicationInfo();if(ai==null||ai.sourceDir==null)return;
         Thread worker=new Thread(()->{try{
             long started=android.os.SystemClock.elapsedRealtime();
-            CarPlusCompatDex.Result scan=CarPlusCompatDex.scan(new File(ai.sourceDir));
-            try{KotlinCopyPlan plan=KotlinCopyPlan.bind(cl.loadClass(BridgeConfig.CERTIFIED_APP_INFO),scan.model());
-                carModelPlan=plan;trace(Log.INFO,"CAR_COMPAT_MODEL_OK fields="+plan.components.length+" full-field copy/defaults; no ordered constructor assumption");
-            }catch(Throwable t){trace(Log.WARN,"CAR_COMPAT_MODEL_SKIP "+t.getClass().getSimpleName()+"; verified legacy path unchanged");}
-            try{CarPlusCompatDex.MethodRef target=scan.collector();if(target==null)throw new IllegalStateException("collector relation missing");
-                Method method=CarPlusMethodShapes.typedCollector(cl.loadClass(CarPlusCompatDex.binary(target.owner)),
-                        cl.loadClass(BridgeConfig.OCAR_APPS),cl.loadClass(BridgeConfig.CERTIFIED_APP_INFO),cl.loadClass(BridgeConfig.KOTLIN_CONTINUATION),false);
-                if(!method.getName().equals(target.name))throw new IllegalStateException("collector reflected method differs from dex");
-                if(!installCertifiedListHook(cl,method))throw new IllegalStateException("collector group install failed");
-                writeBreadcrumb(BridgeConfig.CARPLUS_PACKAGE,currentProcessName(),"CARPLUS_HOOK_COLLECTOR_OK_STRUCTURAL");
-                trace(Log.INFO,"CAR_COMPAT_COLLECTOR_OK relation=owner+FlowCollector+typed-list+funnel-call; dex="+scan.dexCount+" ms="+(android.os.SystemClock.elapsedRealtime()-started));
-            }catch(Throwable t){trace(Log.WARN,"CAR_COMPAT_COLLECTOR_SKIP "+t.getClass().getSimpleName()+"; no candidate guessed");}
+            File apk=new File(ai.sourceDir);
+            File cacheFile=ResolvedHookCache.cacheFileForDataDir(ai.dataDir);
+            boolean modelBound=false;
+            boolean collectorBound=false;
+            String cachedCollectorOwner=null;
+            String cachedCollectorMethod=null;
+            java.util.Map<Integer,String> cachedModelComponents=null;
+            java.util.Map<String,String> cachedModelGetters=null;
+            String cachedModelCopy=null;
+
+            ResolvedHookCache.CachedCarCompat cached=ResolvedHookCache.readCarCompat(
+                    cacheFile,apk,BridgeConfig.MODULE_VERSION_CODE);
+            if(cached!=null){
+                boolean cacheFailed=false;
+                if(cached.hasModel()){
+                    try{
+                        KotlinCopyPlan plan=KotlinCopyPlan.bindCached(
+                                cl.loadClass(BridgeConfig.CERTIFIED_APP_INFO),
+                                cached.modelComponents,cached.modelGetters,cached.modelCopyMethod);
+                        carModelPlan=plan;
+                        modelBound=true;
+                        cachedModelComponents=cached.modelComponents;
+                        cachedModelGetters=cached.modelGetters;
+                        cachedModelCopy=cached.modelCopyMethod;
+                        trace(Log.INFO,"CAR_COMPAT_MODEL_OK cache=hit fields="+plan.components.length+" full-field copy/defaults");
+                    }catch(Throwable t){
+                        cacheFailed=true;
+                        trace(Log.WARN,"CAR_COMPAT_MODEL_CACHE_STALE "+t.getClass().getSimpleName()+"; rescanning");
+                    }
+                }
+                if(cached.hasCollector()){
+                    try{
+                        Method method=CarPlusMethodShapes.typedCollector(
+                                cl.loadClass(cached.collectorOwner),
+                                cl.loadClass(BridgeConfig.OCAR_APPS),
+                                cl.loadClass(BridgeConfig.CERTIFIED_APP_INFO),
+                                cl.loadClass(BridgeConfig.KOTLIN_CONTINUATION),false);
+                        if(!method.getName().equals(cached.collectorMethod))throw new IllegalStateException("cached collector method differs");
+                        if(!installCertifiedListHook(cl,method))throw new IllegalStateException("collector group install failed");
+                        collectorBound=true;
+                        cachedCollectorOwner=cached.collectorOwner;
+                        cachedCollectorMethod=cached.collectorMethod;
+                        writeBreadcrumb(BridgeConfig.CARPLUS_PACKAGE,currentProcessName(),"CARPLUS_HOOK_COLLECTOR_OK_STRUCTURAL");
+                        trace(Log.INFO,"CAR_COMPAT_COLLECTOR_OK cache=hit ms="+(android.os.SystemClock.elapsedRealtime()-started));
+                    }catch(Throwable t){
+                        cacheFailed=true;
+                        trace(Log.WARN,"CAR_COMPAT_COLLECTOR_CACHE_STALE "+t.getClass().getSimpleName()+"; rescanning");
+                    }
+                }
+                if(cacheFailed){
+                    ResolvedHookCache.invalidate(cacheFile);
+                }
+                if(modelBound&&collectorBound){
+                    return;
+                }
+            }
+
+            CarPlusCompatDex.Result scan=CarPlusCompatDex.scan(apk);
+            if(!modelBound){
+                try{KotlinCopyPlan plan=KotlinCopyPlan.bind(cl.loadClass(BridgeConfig.CERTIFIED_APP_INFO),scan.model());
+                    carModelPlan=plan;
+                    cachedModelComponents=KotlinCopyPlan.extractComponentMap(scan.model());
+                    cachedModelGetters=KotlinCopyPlan.extractGetterMap(scan.model());
+                    cachedModelCopy=plan.copy.getName();
+                    trace(Log.INFO,"CAR_COMPAT_MODEL_OK fields="+plan.components.length+" full-field copy/defaults; no ordered constructor assumption");
+                }catch(Throwable t){trace(Log.WARN,"CAR_COMPAT_MODEL_SKIP "+t.getClass().getSimpleName()+"; verified legacy path unchanged");}
+            }
+            if(!collectorBound){
+                try{CarPlusCompatDex.MethodRef target=scan.collector();if(target==null)throw new IllegalStateException("collector relation missing");
+                    String ownerBinary=CarPlusCompatDex.binary(target.owner);
+                    Method method=CarPlusMethodShapes.typedCollector(cl.loadClass(ownerBinary),
+                            cl.loadClass(BridgeConfig.OCAR_APPS),cl.loadClass(BridgeConfig.CERTIFIED_APP_INFO),cl.loadClass(BridgeConfig.KOTLIN_CONTINUATION),false);
+                    if(!method.getName().equals(target.name))throw new IllegalStateException("collector reflected method differs from dex");
+                    if(!installCertifiedListHook(cl,method))throw new IllegalStateException("collector group install failed");
+                    cachedCollectorOwner=ownerBinary;
+                    cachedCollectorMethod=target.name;
+                    writeBreadcrumb(BridgeConfig.CARPLUS_PACKAGE,currentProcessName(),"CARPLUS_HOOK_COLLECTOR_OK_STRUCTURAL");
+                    trace(Log.INFO,"CAR_COMPAT_COLLECTOR_OK relation=owner+FlowCollector+typed-list+funnel-call; dex="+scan.dexCount+" ms="+(android.os.SystemClock.elapsedRealtime()-started));
+                }catch(Throwable t){trace(Log.WARN,"CAR_COMPAT_COLLECTOR_SKIP "+t.getClass().getSimpleName()+"; no candidate guessed");}
+            }
+            ResolvedHookCache.writeCarCompat(cacheFile,apk,BridgeConfig.MODULE_VERSION_CODE,
+                    new ResolvedHookCache.CachedCarCompat(
+                            cachedCollectorOwner,cachedCollectorMethod,
+                            cachedModelComponents,cachedModelGetters,cachedModelCopy));
         }catch(Throwable t){trace(Log.WARN,"CAR_COMPAT_SCAN_SKIP "+t.getClass().getSimpleName()+"; bounded scan failed closed");}},"car-compat-structure-resolver");
         worker.setDaemon(true);worker.start();
     }
@@ -364,10 +436,71 @@ public class SpotifyCarBridgeModule extends XposedModule {
                 ApplicationInfo app = param.getApplicationInfo();
                 if (app != null && app.sourceDir != null) {
                     Thread lyrics = new Thread(() -> {
-                        try { new SpotifyLyricsCapture(new File(app.sourceDir), cl, note).install(installer, relay); }
-                        catch (Throwable t) { note.accept("LYRICS_RESOLVE_SKIP " + t.getClass().getSimpleName() + (t.getMessage() != null ? ":" + t.getMessage() : "")); }
-                        try { new SpotifyOnlineLyricsCapture(new File(app.sourceDir), cl, note).install(installer, relay); }
-                        catch (Throwable t) { note.accept("LYRICS_ONLINE_RESOLVE_SKIP " + t.getClass().getSimpleName()); }
+                        File apk = new File(app.sourceDir);
+                        File cacheFile = ResolvedHookCache.cacheFileForDataDir(app.dataDir);
+                        int vcode = BridgeConfig.MODULE_VERSION_CODE;
+                        boolean localInstalled = false;
+                        boolean onlineInstalled = false;
+                        java.util.function.Consumer<ResolvedHookCache.CachedUiLyrics> uiWriter =
+                                ui -> ResolvedHookCache.writeSpotifyUiLyrics(cacheFile, apk, vcode, ui);
+
+                        ResolvedHookCache.CachedLocalLyrics cachedLocal =
+                                ResolvedHookCache.readSpotifyLocalLyrics(cacheFile, apk, vcode);
+                        if (cachedLocal != null) {
+                            try {
+                                new SpotifyLyricsCapture(cachedLocal, cl, note).install(installer, relay);
+                                localInstalled = true;
+                                note.accept("LYRICS_LOCAL_CACHE_HIT verified by reflection");
+                            } catch (Throwable t) {
+                                ResolvedHookCache.invalidate(cacheFile);
+                                note.accept("LYRICS_LOCAL_CACHE_STALE " + t.getClass().getSimpleName() + "; rescanning");
+                            }
+                        }
+
+                        ResolvedHookCache.CachedOnlineLyrics cachedOnline =
+                                ResolvedHookCache.readSpotifyOnlineLyrics(cacheFile, apk, vcode);
+                        ResolvedHookCache.CachedUiLyrics cachedUi =
+                                ResolvedHookCache.readSpotifyUiLyrics(cacheFile, apk, vcode);
+                        if (cachedOnline != null) {
+                            try {
+                                new SpotifyOnlineLyricsCapture(cachedOnline, cachedUi, apk, cl, note, uiWriter)
+                                        .install(installer, relay);
+                                onlineInstalled = true;
+                                note.accept("LYRICS_ONLINE_CACHE_HIT verified by reflection");
+                            } catch (Throwable t) {
+                                ResolvedHookCache.invalidate(cacheFile);
+                                note.accept("LYRICS_ONLINE_CACHE_STALE " + t.getClass().getSimpleName() + "; rescanning");
+                            }
+                        }
+
+                        if (!localInstalled || !onlineInstalled) {
+                            SpotifyLyricsDexBundle.ScanResult bundle = null;
+                            try {
+                                bundle = SpotifyLyricsDexBundle.scan(apk, !localInstalled, !onlineInstalled);
+                            } catch (Throwable t) {
+                                note.accept("LYRICS_BUNDLE_SCAN_SKIP " + t.getClass().getSimpleName());
+                            }
+                            if (!localInstalled && bundle != null && bundle.local != null) {
+                                try {
+                                    SpotifyLyricsCapture cap = new SpotifyLyricsCapture(bundle.local, cl, note);
+                                    cap.install(installer, relay);
+                                    ResolvedHookCache.writeSpotifyLocalLyrics(cacheFile, apk, vcode, cap.toCached());
+                                } catch (Throwable t) {
+                                    note.accept("LYRICS_RESOLVE_SKIP " + t.getClass().getSimpleName()
+                                            + (t.getMessage() != null ? ":" + t.getMessage() : ""));
+                                }
+                            }
+                            if (!onlineInstalled && bundle != null && bundle.online != null) {
+                                try {
+                                    SpotifyOnlineLyricsCapture cap = new SpotifyOnlineLyricsCapture(
+                                            bundle.online, apk, cl, note, cachedUi, uiWriter);
+                                    cap.install(installer, relay);
+                                    ResolvedHookCache.writeSpotifyOnlineLyrics(cacheFile, apk, vcode, cap.toCachedOnline());
+                                } catch (Throwable t) {
+                                    note.accept("LYRICS_ONLINE_RESOLVE_SKIP " + t.getClass().getSimpleName());
+                                }
+                            }
+                        }
                     }, "spotify-local-lyrics-resolver");
                     lyrics.setDaemon(true);
                     lyrics.start();
