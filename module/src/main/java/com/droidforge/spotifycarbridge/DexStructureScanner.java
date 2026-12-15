@@ -346,37 +346,9 @@ final class DexStructureScanner {
                 pos += 6;
                 continue;
             }
-            int w = insnWidthUnits(op);
+            int w = CarPlusFeatureDex.insnWidthUnits(op);
             pos += w * 2;
         }
     }
 
-    /** Dalvik code-unit widths for non-payload opcodes (sufficient for ref scan). */
-    private static int insnWidthUnits(int op) {
-        switch (op) {
-            case 0x01: case 0x04: case 0x07: case 0x0a: case 0x0b: case 0x0c: case 0x0d:
-            case 0x0e: case 0x0f: case 0x10: case 0x11: case 0x12: case 0x1d: case 0x1e:
-            case 0x21: case 0x27: case 0x28:
-                return 1;
-            case 0x02: case 0x05: case 0x08: case 0x13: case 0x15: case 0x19: case 0x1a:
-            case 0x1c: case 0x1f: case 0x20: case 0x22: case 0x23: case 0x29: case 0x2d:
-            case 0x2e: case 0x2f: case 0x30: case 0x31: case 0x32: case 0x33: case 0x34:
-            case 0x35: case 0x36: case 0x37: case 0x38: case 0x39: case 0x3a: case 0x3b:
-            case 0x3c: case 0x3d:
-                return 2;
-            case 0x03: case 0x06: case 0x09: case 0x14: case 0x16: case 0x17: case 0x1b:
-            case 0x24: case 0x25: case 0x2a: case 0x6e: case 0x6f: case 0x70: case 0x71:
-            case 0x72: case 0x74: case 0x75: case 0x76: case 0x77: case 0x78:
-                return 3;
-            case 0x18:
-                return 5; // const-wide
-            default:
-                if (op >= 0x44 && op <= 0x6d) return 2;
-                if (op >= 0x7b && op <= 0x8f) return 1;
-                if (op >= 0x90 && op <= 0xaf) return 2;
-                if (op >= 0xb0 && op <= 0xcf) return 1;
-                if (op >= 0xd0 && op <= 0xe2) return 2;
-                return 1;
-        }
-    }
 }
