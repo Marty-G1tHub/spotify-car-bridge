@@ -18,6 +18,38 @@ final class KotlinCopyPlan {
   List<CarPlusCompatDex.MethodRef> copies=new ArrayList<>();for(CarPlusCompatDex.MethodRef m:info.methods)if(!m.stat()&&m.ret.equals(info.owner)&&m.args.equals(args)&&m.created.contains(info.owner)&&m.calls.contains(constructor))copies.add(m);
   CarPlusCompatDex.MethodRef proved=CarPlusCompatDex.unique(copies,"model full-copy constructor relation");if(proved==null||!proved.name.equals(plan.copy.getName()))throw new IllegalStateException("model copy relation not proven");return plan;
  }
+ /** Re-binds a cached model coordinate set with full fail-closed reflection verification. */
+ static KotlinCopyPlan bindCached(Class<?> type,Map<Integer,String> fields,Map<String,String> getters,String expectedCopyName)throws Exception {
+  if(fields==null||getters==null||expectedCopyName==null||expectedCopyName.isEmpty())throw new IllegalStateException("cached model incomplete");
+  for(String fieldName:fields.values()){
+   Field runtime=type.getDeclaredField(fieldName);
+   if(Modifier.isStatic(runtime.getModifiers()))throw new IllegalStateException("cached model static field");
+  }
+  KotlinCopyPlan plan=bind(type,fields,getters,fields.size());
+  if(!expectedCopyName.equals(plan.copy.getName()))throw new IllegalStateException("cached model copy method mismatch");
+  return plan;
+ }
+ static Map<Integer,String> extractComponentMap(CarPlusCompatDex.ClassInfo info){
+  if(info==null)return null;
+  Map<Integer,String> components=new LinkedHashMap<>();
+  for(CarPlusCompatDex.MethodRef m:info.methods){
+   if(m.getterField!=null&&m.name.matches("component[1-9][0-9]*")){
+    int n=Integer.parseInt(m.name.substring(9));
+    components.put(n,m.getterField);
+   }
+  }
+  return components.isEmpty()?null:components;
+ }
+ static Map<String,String> extractGetterMap(CarPlusCompatDex.ClassInfo info){
+  if(info==null)return null;
+  Map<String,String> getters=new LinkedHashMap<>();
+  for(CarPlusCompatDex.MethodRef m:info.methods){
+   if(m.getterField!=null&&m.name.startsWith("get")){
+    getters.put(m.name,m.getterField);
+   }
+  }
+  return getters.isEmpty()?null:getters;
+ }
  // Android-free shape binding is shared by golden and renamed/reordered fixture tests.
  static KotlinCopyPlan bind(Class<?> type,Map<Integer,String> fields,Map<String,String> getters,int expectedCount)throws Exception {
   int n=fields.size();if(n<3||n>64||n!=expectedCount||new HashSet<>(fields.values()).size()!=n)throw new IllegalStateException("model component coverage");

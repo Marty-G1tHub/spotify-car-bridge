@@ -468,7 +468,8 @@ final class ActiveLyricsFetcher {
 
     private static String nfkcLower(String s) {
         if (s == null) return "";
-        return Normalizer.normalize(s, Normalizer.Form.NFKC).toLowerCase(Locale.ROOT);
+        String norm = Normalizer.normalize(s, Normalizer.Form.NFKC).toLowerCase(Locale.ROOT);
+        return ChineseScriptFold.fold(norm);
     }
 
     private static String compactNorm(String s) {
