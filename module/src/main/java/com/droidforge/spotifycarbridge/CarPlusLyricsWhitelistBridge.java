@@ -77,9 +77,14 @@ final class CarPlusLyricsWhitelistBridge {
             return;
         }
         File apk = new File(ai.sourceDir);
+        File cacheFile = ResolvedHookCache.cacheFileForDataDir(ai.dataDir);
+        // Fast path: if cached field still passes full music-app fingerprint check, inject immediately (<1ms).
+        if (tryInstallFromCache(apk, cacheFile, cl, log)) {
+            return;
+        }
         Thread worker = new Thread(() -> {
             try {
-                installNow(apk, cl, log);
+                installNow(apk, cacheFile, cl, log);
             } catch (Throwable t) {
                 log.accept("LYRICS_WHITELIST_SKIP " + t.getClass().getSimpleName() + " " + t.getMessage());
             }
@@ -88,7 +93,29 @@ final class CarPlusLyricsWhitelistBridge {
         worker.start();
     }
 
+    private static boolean tryInstallFromCache(File apk, File cacheFile, ClassLoader cl, Consumer<String> log) {
+        try {
+            FieldRef ref = ResolvedHookCache.readCarWhitelistRef(cacheFile, apk, BridgeConfig.MODULE_VERSION_CODE);
+            if (ref == null) return false;
+            Class<?> owner = cl.loadClass(ref.ownerBinary);
+            Field field = owner.getDeclaredField(ref.name);
+            if (!Modifier.isStatic(field.getModifiers())) return false;
+            field.setAccessible(true);
+            Object val = field.get(null);
+            if (!matchesMusicLyricsWhitelist(val)) return false;
+            @SuppressWarnings("unchecked")
+            List<String> target = (List<String>) val;
+            return injectIntoList(target, ref, log, true);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     static boolean installNow(File apk, ClassLoader cl, Consumer<String> log) throws Exception {
+        return installNow(apk, null, cl, log);
+    }
+
+    static boolean installNow(File apk, File cacheFile, ClassLoader cl, Consumer<String> log) throws Exception {
         Set<FieldRef> refs = scanApk(apk);
         List<FieldRef> matchedRefs = new ArrayList<>();
         List<List<String>> matchedLists = new ArrayList<>();
@@ -115,6 +142,11 @@ final class CarPlusLyricsWhitelistBridge {
         }
         List<String> target = matchedLists.get(0);
         FieldRef chosen = matchedRefs.get(0);
+        ResolvedHookCache.writeCarWhitelistRef(cacheFile, apk, BridgeConfig.MODULE_VERSION_CODE, chosen);
+        return injectIntoList(target, chosen, log, false);
+    }
+
+    private static boolean injectIntoList(List<String> target, FieldRef chosen, Consumer<String> log, boolean cached) {
         boolean added;
         int size;
         synchronized (target) {
@@ -126,7 +158,7 @@ final class CarPlusLyricsWhitelistBridge {
             }
             size = target.size();
         }
-        log.accept("LYRICS_WHITELIST_OK target=" + chosen + " added=" + added + " size=" + size);
+        log.accept("LYRICS_WHITELIST_OK target=" + chosen + " added=" + added + " size=" + size + (cached ? " cached=true" : ""));
         return true;
     }
 

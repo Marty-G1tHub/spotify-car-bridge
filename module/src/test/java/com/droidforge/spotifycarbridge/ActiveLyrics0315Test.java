@@ -113,4 +113,35 @@ public class ActiveLyrics0315Test {
         assertNotNull(v);
         assertEquals("[00:05.100]Hello  world\n[00:10.200]Second line\n", v.whole);
     }
+
+    @Test
+    public void strictSearchRejectsWrongSongAndWrongArtistEvenWithExactDuration() {
+        String arr = "["
+                + "{\"id\":10,\"trackName\":\"Completely Different\",\"artistName\":\"周杰伦\",\"duration\":269,\"syncedLyrics\":\"[00:01.00]a\\n[00:02.00]b\"},"
+                + "{\"id\":11,\"trackName\":\"晴天\",\"artistName\":\"某翻唱歌手\",\"duration\":269,\"syncedLyrics\":\"[00:01.00]a\\n[00:02.00]b\"},"
+                + "{\"id\":12,\"trackName\":\"晴天 (Cover)\",\"artistName\":\"周杰伦\",\"duration\":269,\"syncedLyrics\":\"[00:01.00]a\\n[00:02.00]b\"},"
+                + "{\"id\":13,\"trackName\":\"晴天\",\"artistName\":\"周杰伦\",\"duration\":269,\"instrumental\":true,\"syncedLyrics\":\"[00:01.00]a\\n[00:02.00]b\"},"
+                + "{\"id\":14,\"trackName\":\"晴天 (Live)\",\"artistName\":\"周杰伦\",\"duration\":269,\"syncedLyrics\":\"[00:01.00]a\\n[00:02.00]b\"}"
+                + "]";
+        assertNull(ActiveLyricsFetcher.pickBestSearchResult(arr, "晴天", "周杰伦", 269_000L));
+    }
+
+    @Test
+    public void strictSearchMatchesDualNameCollabEditionAndRejectsLargeDurationDrift() {
+        String arr = "["
+                + "{\"id\":20,\"trackName\":\"晴天\",\"artistName\":\"周杰伦 (Jay Chou)\",\"duration\":285,\"syncedLyrics\":\"[00:01.00]too\\n[00:02.00]far\"},"
+                + "{\"id\":21,\"trackName\":\"晴天\",\"artistName\":\"周杰伦 (Jay Chou)\",\"duration\":271,\"syncedLyrics\":\"[00:01.00]right\\n[00:02.00]one\"}"
+                + "]";
+        String picked = ActiveLyricsFetcher.pickBestSearchResult(arr, "晴天", "周杰伦", 269_000L);
+        assertNotNull(picked);
+        assertTrue(picked.contains("\"id\":21"));
+
+        String onlyFar = "[{\"id\":20,\"trackName\":\"晴天\",\"artistName\":\"周杰伦\",\"duration\":285,\"syncedLyrics\":\"[00:01.00]too\\n[00:02.00]far\"}]";
+        assertNull(ActiveLyricsFetcher.pickBestSearchResult(onlyFar, "晴天", "周杰伦", 269_000L));
+
+        assertTrue(ActiveLyricsFetcher.titleMatches("Love Story", "Love Story (Taylor's Version)"));
+        assertTrue(ActiveLyricsFetcher.artistMatches("The Weeknd, Ariana Grande", "The Weeknd"));
+        assertFalse(ActiveLyricsFetcher.hasVersionTagMismatch("晴天 (Live)", "晴天 (Live)", "周杰伦"));
+        assertTrue(ActiveLyricsFetcher.hasVersionTagMismatch("晴天", "晴天 (Live)", "周杰伦"));
+    }
 }

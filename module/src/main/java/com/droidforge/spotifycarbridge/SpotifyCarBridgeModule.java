@@ -295,7 +295,8 @@ public class SpotifyCarBridgeModule extends XposedModule {
         Thread worker = new Thread(() -> {
             List<XposedInterface.HookHandle> added = new ArrayList<>();
             try {
-                CarPlusModeBridge bridge = new CarPlusModeBridge(cl, new File(ai.sourceDir), note);
+                File cacheFile = ResolvedHookCache.cacheFileForDataDir(ai.dataDir);
+                CarPlusModeBridge bridge = new CarPlusModeBridge(cl, new File(ai.sourceDir), cacheFile, note);
                 added.add(hook(bridge.update).intercept(chain -> {
                     Object raw=chain.getArg(1);
                     Object adapted=bridge.decorate(chain.getArg(0),raw);
@@ -315,14 +316,18 @@ public class SpotifyCarBridgeModule extends XposedModule {
                     if (wanted!=null && bridge.command(chain.getThisObject(),wanted)) return null;
                     return chain.proceed();
                 }));
-                for (Method event : new Method[]{bridge.repeatChanged,bridge.shuffleChanged,
-                        bridge.ready,bridge.playbackChanged}) {
+                for (Method event : new Method[]{bridge.repeatChanged,bridge.shuffleChanged,bridge.ready}) {
                     added.add(hook(event).intercept(chain -> {
                         Object result=chain.proceed();
-                        bridge.refresh(chain.getThisObject());
+                        bridge.refresh(chain.getThisObject(), false);
                         return result;
                     }));
                 }
+                added.add(hook(bridge.playbackChanged).intercept(chain -> {
+                    Object result=chain.proceed();
+                    bridge.refresh(chain.getThisObject(), true);
+                    return result;
+                }));
                 note.accept("MODE_HOOKS_OK cycle="+bridge.cycle.getName()
                         +" update="+bridge.update.getName()+" runtime capability gates active");
             } catch (Throwable t) {
@@ -344,6 +349,9 @@ public class SpotifyCarBridgeModule extends XposedModule {
         });
         HookGroup036.Installer installer = (target, interceptor) -> hook(target).intercept(interceptor);
         if (spotify) {
+            // 0.3.18: independent stability guard (SystemUI MBS anti-ANR + early-play crash).
+            try { new SpotifyMediaGuard(installer, note).install(cl); }
+            catch (Throwable t) { note.accept("GUARD_SKIP " + t.getClass().getSimpleName()); }
             try {
                 SpotifyCollectionRelay relay = new SpotifyCollectionRelay(installer, note);
                 relay.install(cl);
@@ -357,7 +365,7 @@ public class SpotifyCarBridgeModule extends XposedModule {
                 if (app != null && app.sourceDir != null) {
                     Thread lyrics = new Thread(() -> {
                         try { new SpotifyLyricsCapture(new File(app.sourceDir), cl, note).install(installer, relay); }
-                        catch (Throwable t) { note.accept("LYRICS_RESOLVE_SKIP " + t.getClass().getSimpleName()); }
+                        catch (Throwable t) { note.accept("LYRICS_RESOLVE_SKIP " + t.getClass().getSimpleName() + (t.getMessage() != null ? ":" + t.getMessage() : "")); }
                         try { new SpotifyOnlineLyricsCapture(new File(app.sourceDir), cl, note).install(installer, relay); }
                         catch (Throwable t) { note.accept("LYRICS_ONLINE_RESOLVE_SKIP " + t.getClass().getSimpleName()); }
                     }, "spotify-local-lyrics-resolver");
@@ -876,8 +884,25 @@ public class SpotifyCarBridgeModule extends XposedModule {
             trace(Log.WARN, "Spotify: APK path unavailable — hooks not installed (fail-closed)");
             return;
         }
+        final ApplicationInfo ai = param.getApplicationInfo();
+        final File cacheFile = ai != null ? ResolvedHookCache.cacheFileForDataDir(ai.dataDir) : null;
         trace(Log.INFO, "Spotify: resolve APK path=" + apk.getAbsolutePath()
                         + " bytes=" + apk.length());
+        // 0.3.17: Fast synchronous path via APK-fingerprinted cache (<1-2ms) eliminates
+        // cold-start race where Car+ calls onGetRoot ~200-500ms before background DEX scan finishes.
+        long cacheT0 = System.currentTimeMillis();
+        ResolvedSpotifyHooks cached = ResolvedHookCache.readSpotifyHooks(
+                cacheFile, apk, BridgeConfig.MODULE_VERSION_CODE);
+        if (cached != null) {
+            if (installResolvedHooksAtomic(cl, cached)) {
+                resolved.set(cached);
+                trace(Log.INFO, "Spotify: resolved from cache in "
+                        + (System.currentTimeMillis() - cacheT0) + "ms → " + cached);
+                return;
+            }
+            ResolvedHookCache.invalidate(cacheFile);
+            trace(Log.WARN, "Spotify: cached hooks failed signature verify — falling back to DEX scan");
+        }
         Thread t = new Thread(() -> {
             try {
                 long t0 = System.currentTimeMillis();
@@ -892,7 +917,10 @@ public class SpotifyCarBridgeModule extends XposedModule {
                 ResolvedSpotifyHooks hooks = status.hooks;
                 resolved.set(hooks);
                 trace(Log.INFO, "Spotify: resolved in " + dt + "ms → " + hooks);
-                installResolvedHooksAtomic(cl, hooks);
+                if (installResolvedHooksAtomic(cl, hooks)) {
+                    ResolvedHookCache.writeSpotifyHooks(
+                            cacheFile, apk, BridgeConfig.MODULE_VERSION_CODE, hooks);
+                }
             } catch (Throwable e) {
                 trace(Log.ERROR, "Spotify: resolver thread failed — hooks NOT installed: " + e);
             }
@@ -908,9 +936,9 @@ public class SpotifyCarBridgeModule extends XposedModule {
      * call {@code hook()}. On any later hook failure, unhook already-installed
      * handles so we never leave a partial set.
      */
-    private void installResolvedHooksAtomic(ClassLoader cl, ResolvedSpotifyHooks targets) {
+    private boolean installResolvedHooksAtomic(ClassLoader cl, ResolvedSpotifyHooks targets) {
         if (spotifyHooksInstalled.get()) {
-            return;
+            return true;
         }
         Method cfgMethod;
         Method trustMethod;
@@ -944,7 +972,7 @@ public class SpotifyCarBridgeModule extends XposedModule {
             }
         } catch (Throwable t) {
             trace(Log.WARN, "Spotify: method bind failed — hooks NOT installed: " + t);
-            return;
+            return false;
         }
 
         List<XposedInterface.HookHandle> handles = new ArrayList<>(3);
@@ -1033,7 +1061,7 @@ public class SpotifyCarBridgeModule extends XposedModule {
 
             if (!spotifyHooksInstalled.compareAndSet(false, true)) {
                 unhookAll(handles);
-                return;
+                return true;
             }
             trace(Log.INFO, "Spotify: hooked " + targets.configuratorClass + "."
                             + targets.configuratorMethod + " + "
@@ -1045,10 +1073,12 @@ public class SpotifyCarBridgeModule extends XposedModule {
             writeBreadcrumb(BridgeConfig.SPOTIFY_PACKAGE, currentProcessName(),
                     "SPOTIFY_HOOKS_INSTALLED");
             startCarPlusContactWatchdog();
+            return true;
         } catch (Throwable t) {
             unhookAll(handles);
             trace(Log.WARN, "Spotify: hook install aborted + rolled back"
                             + " — Spotify unchanged: " + t);
+            return false;
         }
     }
 
@@ -1375,33 +1405,55 @@ public class SpotifyCarBridgeModule extends XposedModule {
         }
     }
 
+    private static volatile java.io.File cachedBreadcrumbDir;
+    private static final List<String> pendingBreadcrumbs = new ArrayList<>();
+    private static final int MAX_PENDING_BREADCRUMBS = 32;
+
     private static void writeBreadcrumbNow(String line, String event) {
         try {
-            Context ctx = currentApplication();
-            if (ctx == null) {
-                ctx = systemContext();
-            }
-            java.io.File dir = null;
-            if (ctx != null) {
+            java.io.File dir = cachedBreadcrumbDir;
+            if (dir == null) {
+                Context ctx = currentApplication();
+                if (ctx == null) {
+                    // 0.3.17: Never call getExternalFilesDir on systemContext or write to /sdcard/Download
+                    // during early process init (avoids ContextImpl stacktraces & MediaProvider EACCES).
+                    if (pendingBreadcrumbs.size() < MAX_PENDING_BREADCRUMBS) {
+                        pendingBreadcrumbs.add(line);
+                    }
+                    return;
+                }
+                java.io.File base = null;
                 try {
-                    dir = ctx.getExternalFilesDir(null);
+                    base = ctx.getExternalFilesDir(null);
                 } catch (Throwable ignored) {
                 }
-                if (dir == null) {
+                if (base == null) {
                     try {
-                        dir = ctx.getFilesDir();
+                        base = ctx.getFilesDir();
                     } catch (Throwable ignored) {
                     }
                 }
+                if (base == null) {
+                    return;
+                }
+                dir = new java.io.File(base, "SpotifyCarBridge");
+                cachedBreadcrumbDir = dir;
             }
-            if (dir == null) {
-                dir = new java.io.File("/sdcard/Download/SpotifyCarBridge");
+            if (!pendingBreadcrumbs.isEmpty()) {
+                StringBuilder sb = new StringBuilder();
+                for (String p : pendingBreadcrumbs) {
+                    sb.append(p);
+                }
+                pendingBreadcrumbs.clear();
+                sb.append(line);
+                java.io.File f = BreadcrumbFile.append(dir, sb.toString(), BridgeConfig.BREADCRUMB_MAX_BYTES);
+                android.util.Log.i(BridgeConfig.TAG,
+                        "breadcrumb written " + f.getAbsolutePath() + " event=" + event);
             } else {
-                dir = new java.io.File(dir, "SpotifyCarBridge");
+                java.io.File f = BreadcrumbFile.append(dir, line, BridgeConfig.BREADCRUMB_MAX_BYTES);
+                android.util.Log.i(BridgeConfig.TAG,
+                        "breadcrumb written " + f.getAbsolutePath() + " event=" + event);
             }
-            java.io.File f = BreadcrumbFile.append(dir, line, BridgeConfig.BREADCRUMB_MAX_BYTES);
-            android.util.Log.i(BridgeConfig.TAG,
-                    "breadcrumb written " + f.getAbsolutePath() + " event=" + event);
         } catch (Throwable t) {
             try {
                 android.util.Log.w(BridgeConfig.TAG,

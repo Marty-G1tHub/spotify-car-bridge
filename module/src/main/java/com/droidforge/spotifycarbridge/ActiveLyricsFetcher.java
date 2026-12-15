@@ -6,11 +6,13 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.text.Normalizer;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -41,6 +43,16 @@ final class ActiveLyricsFetcher {
     private static final Pattern ANY_TIMED_TAG = Pattern.compile("\\[\\d+(?::\\d+)+(?:\\.\\d+)?\\]");
     private static final Pattern CLEAN_PAREN = Pattern.compile("\\s*[(\\[](?:feat\\.|ft\\.|with |remaster|deluxe|bonus|live|explicit|clean|radio edit|single|album version|original|from |version)[^)\\]]*[)\\]]", Pattern.CASE_INSENSITIVE);
     private static final Pattern CLEAN_DASH = Pattern.compile("\\s+-\\s+(?:\\d{4}\\s+)?(?:remaster|live|radio edit|single|bonus|deluxe|acoustic|mono|stereo|edit|version|from ).*$", Pattern.CASE_INSENSITIVE);
+    private static final Pattern ANY_BRACKETS = Pattern.compile("\\s*[(\\[（【][^)\\]）】]*[)\\]）】]");
+    private static final Pattern NON_ALNUM = Pattern.compile("[^\\p{L}\\p{N}]+");
+    private static final Pattern ARTIST_SPLIT = Pattern.compile("(?:\\s*(?:,|;|&|/|、|\\+|×|\\(|\\)|（|）)\\s*|\\s+(?:feat\\.?|ft\\.?|with|x|and)\\s+)", Pattern.CASE_INSENSITIVE);
+    private static final String[] VERSION_TAGS = {
+            "cover", "翻唱", "karaoke", "卡拉ok", "伴奏", "instrumental", "纯音乐",
+            "tribute", "lullaby", "8-bit", "8bit", "sped up", "slowed", "nightcore",
+            "remix", "dj版", "live", "现场", "acoustic", "unplugged"
+    };
+    private static final double MAX_SYNCED_DURATION_DIFF_SEC = 8.0;
+    private static final double MAX_PLAIN_DURATION_DIFF_SEC = 10.0;
 
     private final BiConsumer<String, LyricsValue> sink;
     private final Consumer<String> log;
@@ -93,7 +105,7 @@ final class ActiveLyricsFetcher {
             String source = "get";
             // 2) Fallback via /api/search with cleaned title + primary artist
             if (value == null || value.whole == null) {
-                LyricsValue searched = querySearch(uri, cleanTitle(title), primaryArtist(artist), durationMs);
+                LyricsValue searched = querySearch(uri, title, artist, durationMs);
                 if (searched != null && (value == null || searched.whole != null)) {
                     value = searched;
                     source = "search";
@@ -101,7 +113,7 @@ final class ActiveLyricsFetcher {
             }
             // 3) Third-level fallback via /api/search?q=<title> <artist>
             if (value == null || value.whole == null) {
-                LyricsValue searchedQ = queryFullTextSearch(uri, cleanTitle(title), primaryArtist(artist), durationMs);
+                LyricsValue searchedQ = queryFullTextSearch(uri, title, artist, durationMs);
                 if (searchedQ != null && (value == null || searchedQ.whole != null)) {
                     value = searchedQ;
                     source = "search_q";
@@ -136,31 +148,41 @@ final class ActiveLyricsFetcher {
             sb.append("&duration=").append(Math.round(durationMs / 1000.0));
         }
         String body = httpGet(sb.toString());
-        if (body == null) return null;
+        if (body == null || extractJsonBoolean(body, "instrumental")) return null;
+        if (durationMs > 0) {
+            double dur = extractJsonNumber(body, "duration");
+            if (dur > 0 && Math.abs(dur - durationMs / 1000.0) > MAX_PLAIN_DURATION_DIFF_SEC) {
+                return null;
+            }
+        }
         return parseLrcToValue(uri, extractJsonString(body, "syncedLyrics"), extractJsonString(body, "plainLyrics"));
     }
 
-    private LyricsValue querySearch(String uri, String title, String artist, long durationMs) throws Exception {
-        if (title.isEmpty()) return null;
-        StringBuilder sb = new StringBuilder(BASE_URL).append("/api/search?track_name=").append(enc(title));
-        if (!artist.isEmpty()) {
-            sb.append("&artist_name=").append(enc(artist));
+    private LyricsValue querySearch(String uri, String rawTitle, String rawArtist, long durationMs) throws Exception {
+        String cleanedTitle = cleanTitle(rawTitle);
+        String mainArtist = primaryArtist(rawArtist);
+        if (cleanedTitle.isEmpty()) return null;
+        StringBuilder sb = new StringBuilder(BASE_URL).append("/api/search?track_name=").append(enc(cleanedTitle));
+        if (!mainArtist.isEmpty()) {
+            sb.append("&artist_name=").append(enc(mainArtist));
         }
         String body = httpGet(sb.toString());
         if (body == null) return null;
-        String chosen = pickBestSearchResult(body, durationMs);
+        String chosen = pickBestSearchResult(body, rawTitle, rawArtist, durationMs);
         if (chosen == null) return null;
         return parseLrcToValue(uri, extractJsonString(chosen, "syncedLyrics"), extractJsonString(chosen, "plainLyrics"));
     }
 
-    private LyricsValue queryFullTextSearch(String uri, String title, String artist, long durationMs) throws Exception {
-        String q = artist.isEmpty() ? title : (title + " " + artist);
+    private LyricsValue queryFullTextSearch(String uri, String rawTitle, String rawArtist, long durationMs) throws Exception {
+        String cleanedTitle = cleanTitle(rawTitle);
+        String mainArtist = primaryArtist(rawArtist);
+        String q = mainArtist.isEmpty() ? cleanedTitle : (cleanedTitle + " " + mainArtist);
         q = q.trim();
         if (q.isEmpty()) return null;
         String url = BASE_URL + "/api/search?q=" + enc(q);
         String body = httpGet(url);
         if (body == null) return null;
-        String chosen = pickBestSearchResult(body, durationMs);
+        String chosen = pickBestSearchResult(body, rawTitle, rawArtist, durationMs);
         if (chosen == null) return null;
         return parseLrcToValue(uri, extractJsonString(chosen, "syncedLyrics"), extractJsonString(chosen, "plainLyrics"));
     }
@@ -286,8 +308,13 @@ final class ActiveLyricsFetcher {
     }
 
     static String pickBestSearchResult(String jsonArray, long targetDurationMs) {
+        return pickBestSearchResult(jsonArray, null, null, targetDurationMs);
+    }
+
+    static String pickBestSearchResult(String jsonArray, String expectedTitle, String expectedArtist, long targetDurationMs) {
         List<String> objs = splitJsonArrayObjects(jsonArray);
         if (objs.isEmpty()) return null;
+        boolean verifyMeta = expectedTitle != null && !expectedTitle.trim().isEmpty();
         double targetSec = targetDurationMs > 0 ? targetDurationMs / 1000.0 : -1.0;
         String bestSynced = null;
         double bestSyncedDiff = Double.MAX_VALUE;
@@ -295,13 +322,30 @@ final class ActiveLyricsFetcher {
         double bestPlainDiff = Double.MAX_VALUE;
 
         for (String obj : objs) {
+            if (extractJsonBoolean(obj, "instrumental")) {
+                continue;
+            }
+            if (verifyMeta) {
+                String candTitle = extractJsonString(obj, "trackName");
+                String candArtist = extractJsonString(obj, "artistName");
+                if (hasVersionTagMismatch(expectedTitle, candTitle, candArtist)) {
+                    continue;
+                }
+                if (!titleMatches(expectedTitle, candTitle)) {
+                    continue;
+                }
+                if (expectedArtist != null && !expectedArtist.trim().isEmpty()
+                        && !artistMatches(expectedArtist, candArtist)) {
+                    continue;
+                }
+            }
             String synced = extractJsonString(obj, "syncedLyrics");
             String plain = extractJsonString(obj, "plainLyrics");
             double dur = extractJsonNumber(obj, "duration");
             double diff = (targetSec > 0 && dur > 0) ? Math.abs(dur - targetSec) : 0.0;
 
             if (synced != null && !synced.trim().isEmpty()) {
-                if (targetSec > 0 && dur > 0 && diff > 20.0) {
+                if (targetSec > 0 && dur > 0 && diff > MAX_SYNCED_DURATION_DIFF_SEC) {
                     continue;
                 }
                 if (diff < bestSyncedDiff) {
@@ -309,7 +353,7 @@ final class ActiveLyricsFetcher {
                     bestSynced = obj;
                 }
             } else if (plain != null && !plain.trim().isEmpty()) {
-                if (targetSec > 0 && dur > 0 && diff > 20.0) {
+                if (targetSec > 0 && dur > 0 && diff > MAX_PLAIN_DURATION_DIFF_SEC) {
                     continue;
                 }
                 if (diff < bestPlainDiff) {
@@ -319,6 +363,90 @@ final class ActiveLyricsFetcher {
             }
         }
         return bestSynced != null ? bestSynced : bestPlain;
+    }
+
+    static boolean titleMatches(String expectedRaw, String candidateRaw) {
+        if (expectedRaw == null || candidateRaw == null) return false;
+        String expExact = compactNorm(expectedRaw);
+        String candExact = compactNorm(candidateRaw);
+        if (expExact.isEmpty() || candExact.isEmpty()) return false;
+        if (expExact.equals(candExact)) return true;
+        String expCore = compactNorm(stripAllBrackets(cleanTitle(expectedRaw)));
+        String candCore = compactNorm(stripAllBrackets(cleanTitle(candidateRaw)));
+        return !expCore.isEmpty() && expCore.equals(candCore);
+    }
+
+    static boolean artistMatches(String expectedRaw, String candidateRaw) {
+        if (expectedRaw == null || candidateRaw == null) return false;
+        List<String> expTokens = artistTokens(expectedRaw);
+        List<String> candTokens = artistTokens(candidateRaw);
+        if (expTokens.isEmpty() || candTokens.isEmpty()) return false;
+        for (String e : expTokens) {
+            for (String c : candTokens) {
+                if (e.equals(c)) return true;
+            }
+        }
+        return false;
+    }
+
+    static boolean hasVersionTagMismatch(String expectedTitle, String candTitle, String candArtist) {
+        String expLow = nfkcLower(expectedTitle);
+        String candLow = nfkcLower(candTitle) + " " + nfkcLower(candArtist);
+        for (String tag : VERSION_TAGS) {
+            boolean inExp = containsTag(expLow, tag);
+            boolean inCand = containsTag(candLow, tag);
+            if (inCand != inExp) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean containsTag(String lowerText, String tag) {
+        if (lowerText.isEmpty()) return false;
+        boolean ascii = tag.charAt(0) < 128;
+        int idx = lowerText.indexOf(tag);
+        while (idx >= 0) {
+            if (!ascii) return true;
+            boolean leftOk = idx == 0 || !Character.isLetterOrDigit(lowerText.charAt(idx - 1));
+            int end = idx + tag.length();
+            boolean rightOk = end == lowerText.length() || !Character.isLetterOrDigit(lowerText.charAt(end));
+            if (leftOk && rightOk) return true;
+            idx = lowerText.indexOf(tag, idx + 1);
+        }
+        return false;
+    }
+
+    private static String stripAllBrackets(String s) {
+        if (s == null) return "";
+        String stripped = ANY_BRACKETS.matcher(s).replaceAll("").trim();
+        return stripped.isEmpty() ? s.trim() : stripped;
+    }
+
+    private static String nfkcLower(String s) {
+        if (s == null) return "";
+        return Normalizer.normalize(s, Normalizer.Form.NFKC).toLowerCase(Locale.ROOT);
+    }
+
+    private static String compactNorm(String s) {
+        String low = nfkcLower(s);
+        if (low.isEmpty()) return "";
+        return NON_ALNUM.matcher(low).replaceAll("");
+    }
+
+    private static List<String> artistTokens(String raw) {
+        List<String> out = new ArrayList<>();
+        if (raw == null || raw.trim().isEmpty()) return out;
+        String whole = compactNorm(raw);
+        if (!whole.isEmpty()) out.add(whole);
+        String[] parts = ARTIST_SPLIT.split(Normalizer.normalize(raw, Normalizer.Form.NFKC));
+        for (String p : parts) {
+            String tok = compactNorm(p);
+            if (!tok.isEmpty() && !out.contains(tok)) {
+                out.add(tok);
+            }
+        }
+        return out;
     }
 
     static List<String> splitJsonArrayObjects(String json) {
@@ -389,6 +517,12 @@ final class ActiveLyricsFetcher {
             }
         }
         return null;
+    }
+
+    static boolean extractJsonBoolean(String json, String key) {
+        if (json == null || key == null) return false;
+        int pos = findJsonValueStart(json, key);
+        return pos >= 0 && json.startsWith("true", pos);
     }
 
     static double extractJsonNumber(String json, String key) {

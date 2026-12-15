@@ -13,8 +13,8 @@ public final class BridgeConfig {
     public static final String TAG = "SpotifyCarBridge";
 
     /** Must match module versionName / versionCode in build.gradle.kts. */
-    public static final String MODULE_VERSION = "1.0.0";
-    public static final int MODULE_VERSION_CODE = 10000;
+    public static final String MODULE_VERSION = "1.1.0";
+    public static final int MODULE_VERSION_CODE = 10100;
 
     public static final String CARPLUS_PACKAGE = "com.oplus.ocar";
     public static final String SPOTIFY_PACKAGE = "com.spotify.music";

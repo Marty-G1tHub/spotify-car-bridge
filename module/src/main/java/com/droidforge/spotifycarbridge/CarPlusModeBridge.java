@@ -23,13 +23,23 @@ final class CarPlusModeBridge {
     static final String KEY="ucar.media.metadata.PLAY_MODE";
     final Class<?> owner, metadata, state, callback;
     final Method update, cycle, select, capabilities, changed, playbackChanged, repeatChanged, shuffleChanged, ready;
+    final Method ownerGetPackage, controllerGetPackage, controllerGetPlaybackState, controllerGetRepeatMode,
+            controllerGetShuffleMode, controllerGetMetadata, controllerGetTransportControls,
+            stateGetActions, metadataGetBundle;
+    final Constructor<?> metadataCtor;
     final Field controllerField, callbackOwner;
     private final Consumer<String> log;
     private int notes;
     private boolean metadataShapeLogged;
+    private String lastModeCapSignature;
+    private String lastRefreshSignature;
     private final Handler main=new Handler(Looper.getMainLooper());
 
     CarPlusModeBridge(ClassLoader cl,File apk,Consumer<String> log) throws Exception {
+        this(cl, apk, null, log);
+    }
+
+    CarPlusModeBridge(ClassLoader cl,File apk,File cacheFile,Consumer<String> log) throws Exception {
         this.log=log;
         owner=cl.loadClass(OWNER); metadata=cl.loadClass("android.support.v4.media.MediaMetadataCompat");
         state=cl.loadClass("android.support.v4.media.session.PlaybackStateCompat");
@@ -41,9 +51,8 @@ final class CarPlusModeBridge {
         update=uniqueMethod(owner,true,void.class,owner,metadata);
         select=uniqueMethod(owner,false,void.class,mode);
         capabilities=uniqueMethod(owner,false,void.class,state,metadata);
-        List<String> names=cycleNames(apk);
-        if(names.size()!=1) throw new IllegalStateException("cycle dex matches="+names.size());
-        cycle=owner.getDeclaredMethod(names.get(0));
+        String cycleName = resolveCycleName(owner, apk, cacheFile);
+        cycle=owner.getDeclaredMethod(cycleName);
         if(cycle.getReturnType()!=void.class || Modifier.isStatic(cycle.getModifiers()))
             throw new IllegalStateException("cycle signature mismatch");
         changed=callback.getDeclaredMethod("onMetadataChanged",metadata);
@@ -51,7 +60,40 @@ final class CarPlusModeBridge {
         repeatChanged=base.getDeclaredMethod("onRepeatModeChanged",int.class);
         shuffleChanged=base.getDeclaredMethod("onShuffleModeChanged",int.class);
         ready=base.getDeclaredMethod("onSessionReady");
-        for(Method m:new Method[]{update,cycle,select,changed,playbackChanged,repeatChanged,shuffleChanged,ready}) m.setAccessible(true);
+        ownerGetPackage=owner.getMethod("getPackageName");
+        controllerGetPackage=controller.getMethod("getPackageName");
+        controllerGetPlaybackState=controller.getMethod("getPlaybackState");
+        controllerGetRepeatMode=controller.getMethod("getRepeatMode");
+        controllerGetShuffleMode=controller.getMethod("getShuffleMode");
+        controllerGetMetadata=controller.getMethod("getMetadata");
+        controllerGetTransportControls=controller.getMethod("getTransportControls");
+        stateGetActions=state.getMethod("getActions");
+        metadataGetBundle=metadata.getMethod("getBundle");
+        metadataCtor=metadata.getDeclaredConstructor(Bundle.class);
+        metadataCtor.setAccessible(true);
+        for(Method m:new Method[]{update,cycle,select,changed,playbackChanged,repeatChanged,shuffleChanged,ready,
+                ownerGetPackage,controllerGetPackage,controllerGetPlaybackState,controllerGetRepeatMode,
+                controllerGetShuffleMode,controllerGetMetadata,controllerGetTransportControls,
+                stateGetActions,metadataGetBundle}) m.setAccessible(true);
+    }
+
+    private static String resolveCycleName(Class<?> owner, File apk, File cacheFile) throws Exception {
+        String cached = ResolvedHookCache.readCarCycleMethod(cacheFile, apk, BridgeConfig.MODULE_VERSION_CODE);
+        if (cached != null) {
+            try {
+                Method m = owner.getDeclaredMethod(cached);
+                if (m.getReturnType() == void.class && !Modifier.isStatic(m.getModifiers())) {
+                    return cached;
+                }
+            } catch (Throwable ignored) {
+                // Fall through to full DEX scan.
+            }
+        }
+        List<String> names=cycleNames(apk);
+        if(names.size()!=1) throw new IllegalStateException("cycle dex matches="+names.size());
+        String found = names.get(0);
+        ResolvedHookCache.writeCarCycleMethod(cacheFile, apk, BridgeConfig.MODULE_VERSION_CODE, found);
+        return found;
     }
     private void note(String s) { if(notes++<60) log.accept(s); }
     static Field uniqueField(Class<?> c,Class<?> type) throws Exception {
@@ -87,16 +129,29 @@ final class CarPlusModeBridge {
         }
         return names;
     }
-    private static Object call(Object o,String name) throws Exception { return o.getClass().getMethod(name).invoke(o); }
-    private String pkg(Object c) throws Exception { return (String)call(c,"getPackageName"); }
+    private String pkg(Object c) throws Exception { return (String)controllerGetPackage.invoke(c); }
+    private String ownerPkg(Object o) throws Exception { return (String)ownerGetPackage.invoke(o); }
+    private String capabilitySignature(Object c) throws Exception {
+        Object s=controllerGetPlaybackState.invoke(c);
+        long actions=s==null?0:((Number)stateGetActions.invoke(s)).longValue();
+        int repeat=((Number)controllerGetRepeatMode.invoke(c)).intValue();
+        int shuffle=((Number)controllerGetShuffleMode.invoke(c)).intValue();
+        return actions+":"+repeat+":"+shuffle;
+    }
     private int mode(Object c) throws Exception {
-        Object s=call(c,"getPlaybackState");
-        long actions=s==null?0:((Number)call(s,"getActions")).longValue();
-        int repeat=((Number)call(c,"getRepeatMode")).intValue();
-        int shuffle=((Number)call(c,"getShuffleMode")).intValue();
+        Object s=controllerGetPlaybackState.invoke(c);
+        long actions=s==null?0:((Number)stateGetActions.invoke(s)).longValue();
+        int repeat=((Number)controllerGetRepeatMode.invoke(c)).intValue();
+        int shuffle=((Number)controllerGetShuffleMode.invoke(c)).intValue();
         String pkg=pkg(c);
         int mode=PlayModePolicy.mode(pkg,actions,repeat,shuffle);
-        if("com.spotify.music".equals(pkg)) note("MODE_CAP actions="+actions+" repeat="+repeat+" shuffle="+shuffle+" mapped="+mode);
+        if("com.spotify.music".equals(pkg)) {
+            String sig = actions+":"+repeat+":"+shuffle+":"+mode;
+            if (!sig.equals(lastModeCapSignature)) {
+                lastModeCapSignature = sig;
+                note("MODE_CAP actions="+actions+" repeat="+repeat+" shuffle="+shuffle+" mapped="+mode);
+            }
+        }
         return mode;
     }
     Object decorate(Object o,Object raw) {
@@ -104,8 +159,8 @@ final class CarPlusModeBridge {
             if(o==null || raw==null) return raw;
             Object c=controllerField.get(o); if(c==null || !"com.spotify.music".equals(pkg(c))) return raw;
             // An owner/session mismatch must never alter another application's UI.
-            if(!"com.spotify.music".equals(call(o,"getPackageName"))) return raw;
-            Bundle source=(Bundle)metadata.getMethod("getBundle").invoke(raw);
+            if(!"com.spotify.music".equals(ownerPkg(o))) return raw;
+            Bundle source=(Bundle)metadataGetBundle.invoke(raw);
             if(!metadataShapeLogged) {
                 metadataShapeLogged=true;
                 note("METADATA_CAP lyricsWhole="+source.containsKey("ucar.media.metadata.LYRICS_WHOLE")
@@ -116,25 +171,24 @@ final class CarPlusModeBridge {
             int m=mode(c); if(m<0) return raw;
             Bundle bundle=new Bundle(source);
             bundle.putLong(KEY,m);
-            Constructor<?> ctor=metadata.getDeclaredConstructor(Bundle.class); ctor.setAccessible(true);
-            return ctor.newInstance(bundle);
+            return metadataCtor.newInstance(bundle);
         } catch(Throwable t) { note("MODE_SKIP decorate "+t.getClass().getSimpleName()); return raw; }
     }
     void reconcile(Object o,Object raw) {
         try {
-            if(o!=null && "com.spotify.music".equals(call(o,"getPackageName")))
+            if(o!=null && "com.spotify.music".equals(ownerPkg(o)))
                 capabilities.invoke(o,null,raw);
         } catch(Throwable t) { note("MODE_SKIP reconcile "+t.getClass().getSimpleName()); }
     }
     boolean command(Object o,Integer requested) {
         Object controls=null;
         try {
-            if(!"com.spotify.music".equals(call(o,"getPackageName"))) return false;
+            if(!"com.spotify.music".equals(ownerPkg(o))) return false;
             Object c=controllerField.get(o); if(c==null) return false;
             int current=mode(c); if(current<0) return false;
             int wanted=requested==null?PlayModePolicy.next(current):requested;
             if(wanted<0 || wanted>2) return false;
-            controls=call(c,"getTransportControls"); if(controls==null) return false;
+            controls=controllerGetTransportControls.invoke(c); if(controls==null) return false;
             Method repeat=controls.getClass().getMethod("setRepeatMode",int.class);
             Method shuffle=controls.getClass().getMethod("setShuffleMode",int.class);
             repeat.setAccessible(true); shuffle.setAccessible(true);
@@ -157,12 +211,19 @@ final class CarPlusModeBridge {
         return null;
     }
     void refresh(Object cb) {
+        refresh(cb, false);
+    }
+    void refresh(Object cb, boolean onlyIfCapabilityChanged) {
         if(cb==null || cb.getClass()!=callback) return;
         main.post(()->{
             try {
                 Object o=callbackOwner.get(cb),c=controllerField.get(o);
                 if(c!=null && "com.spotify.music".equals(pkg(c))) {
-                    Object raw=call(c,"getMetadata");
+                    // 0.3.18: dedupe removed. The 0.3.17 signature was global (not per
+                    // controller/track), so after a Spotify restart or a new track with the same
+                    // actions/repeat/shuffle Car+ never received refreshed mode metadata. Restore
+                    // the device-accepted 0.3.16 behaviour: always re-dispatch.
+                    Object raw=controllerGetMetadata.invoke(c);
                     if(raw!=null) changed.invoke(cb,raw);
                 }
             } catch(Throwable t) { note("MODE_SKIP refresh "+t.getClass().getSimpleName()); }
