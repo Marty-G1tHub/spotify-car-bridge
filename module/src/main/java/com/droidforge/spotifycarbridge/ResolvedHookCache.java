@@ -31,6 +31,9 @@ final class ResolvedHookCache {
     private static final String K_CAR_WL_CLS = "car.wl.cls";
     private static final String K_CAR_WL_FLD = "car.wl.fld";
 
+    /** Guards entire read-modify-write and invalidate cycles against lost updates across resolver threads. */
+    private static final Object IO_LOCK = new Object();
+
     private ResolvedHookCache() {}
 
     static File cacheFileForDataDir(String dataDir) {
@@ -55,17 +58,19 @@ final class ResolvedHookCache {
 
     static void writeSpotifyHooks(File cacheFile, File apk, int moduleVersionCode, ResolvedSpotifyHooks hooks) {
         if (cacheFile == null || apk == null || hooks == null) return;
-        Properties p = loadOrFresh(cacheFile, apk, moduleVersionCode);
-        p.setProperty(K_SP_CFG_CLS, hooks.configuratorClass);
-        p.setProperty(K_SP_CFG_MET, hooks.configuratorMethod);
-        p.setProperty(K_SP_TRUST_CLS, hooks.trustClass);
-        p.setProperty(K_SP_TRUST_MET, hooks.trustMethod);
-        if (hooks.onGetRootMethod != null && !hooks.onGetRootMethod.isEmpty()) {
-            p.setProperty(K_SP_ONGET, hooks.onGetRootMethod);
-        } else {
-            p.remove(K_SP_ONGET);
+        synchronized (IO_LOCK) {
+            Properties p = loadOrFresh(cacheFile, apk, moduleVersionCode);
+            p.setProperty(K_SP_CFG_CLS, hooks.configuratorClass);
+            p.setProperty(K_SP_CFG_MET, hooks.configuratorMethod);
+            p.setProperty(K_SP_TRUST_CLS, hooks.trustClass);
+            p.setProperty(K_SP_TRUST_MET, hooks.trustMethod);
+            if (hooks.onGetRootMethod != null && !hooks.onGetRootMethod.isEmpty()) {
+                p.setProperty(K_SP_ONGET, hooks.onGetRootMethod);
+            } else {
+                p.remove(K_SP_ONGET);
+            }
+            saveAtomic(cacheFile, p);
         }
-        saveAtomic(cacheFile, p);
     }
 
     static String readCarCycleMethod(File cacheFile, File apk, int moduleVersionCode) {
@@ -75,9 +80,11 @@ final class ResolvedHookCache {
 
     static void writeCarCycleMethod(File cacheFile, File apk, int moduleVersionCode, String methodName) {
         if (cacheFile == null || apk == null || methodName == null || methodName.isEmpty()) return;
-        Properties p = loadOrFresh(cacheFile, apk, moduleVersionCode);
-        p.setProperty(K_CAR_CYCLE, methodName);
-        saveAtomic(cacheFile, p);
+        synchronized (IO_LOCK) {
+            Properties p = loadOrFresh(cacheFile, apk, moduleVersionCode);
+            p.setProperty(K_CAR_CYCLE, methodName);
+            saveAtomic(cacheFile, p);
+        }
     }
 
     static CarPlusLyricsWhitelistBridge.FieldRef readCarWhitelistRef(File cacheFile, File apk, int moduleVersionCode) {
@@ -91,40 +98,47 @@ final class ResolvedHookCache {
 
     static void writeCarWhitelistRef(File cacheFile, File apk, int moduleVersionCode, CarPlusLyricsWhitelistBridge.FieldRef ref) {
         if (cacheFile == null || apk == null || ref == null) return;
-        Properties p = loadOrFresh(cacheFile, apk, moduleVersionCode);
-        p.setProperty(K_CAR_WL_CLS, ref.ownerBinary);
-        p.setProperty(K_CAR_WL_FLD, ref.name);
-        saveAtomic(cacheFile, p);
+        synchronized (IO_LOCK) {
+            Properties p = loadOrFresh(cacheFile, apk, moduleVersionCode);
+            p.setProperty(K_CAR_WL_CLS, ref.ownerBinary);
+            p.setProperty(K_CAR_WL_FLD, ref.name);
+            saveAtomic(cacheFile, p);
+        }
     }
 
     static void invalidate(File cacheFile) {
         if (cacheFile == null) return;
-        try {
-            if (cacheFile.exists()) {
-                //noinspection ResultOfMethodCallIgnored
-                cacheFile.delete();
+        synchronized (IO_LOCK) {
+            try {
+                if (cacheFile.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    cacheFile.delete();
+                }
+            } catch (Throwable ignored) {
             }
-        } catch (Throwable ignored) {
         }
     }
 
     private static Properties loadMatching(File cacheFile, File apk, int moduleVersionCode) {
-        if (cacheFile == null || apk == null || !cacheFile.isFile() || !apk.isFile()) return null;
-        Properties p = new Properties();
-        try (FileInputStream fis = new FileInputStream(cacheFile)) {
-            p.load(fis);
-        } catch (Throwable t) {
-            return null;
+        if (cacheFile == null || apk == null || !apk.isFile()) return null;
+        synchronized (IO_LOCK) {
+            if (!cacheFile.isFile()) return null;
+            Properties p = new Properties();
+            try (FileInputStream fis = new FileInputStream(cacheFile)) {
+                p.load(fis);
+            } catch (Throwable t) {
+                return null;
+            }
+            String wantPath = apk.getAbsolutePath();
+            String wantSize = Long.toString(apk.length());
+            String wantMtime = Long.toString(apk.lastModified());
+            String wantVcode = Integer.toString(moduleVersionCode);
+            if (!wantPath.equals(p.getProperty(K_APK_PATH))) return null;
+            if (!wantSize.equals(p.getProperty(K_APK_SIZE))) return null;
+            if (!wantMtime.equals(p.getProperty(K_APK_MTIME))) return null;
+            if (!wantVcode.equals(p.getProperty(K_MOD_VCODE))) return null;
+            return p;
         }
-        String wantPath = apk.getAbsolutePath();
-        String wantSize = Long.toString(apk.length());
-        String wantMtime = Long.toString(apk.lastModified());
-        String wantVcode = Integer.toString(moduleVersionCode);
-        if (!wantPath.equals(p.getProperty(K_APK_PATH))) return null;
-        if (!wantSize.equals(p.getProperty(K_APK_SIZE))) return null;
-        if (!wantMtime.equals(p.getProperty(K_APK_MTIME))) return null;
-        if (!wantVcode.equals(p.getProperty(K_MOD_VCODE))) return null;
-        return p;
     }
 
     private static synchronized Properties loadOrFresh(File cacheFile, File apk, int moduleVersionCode) {

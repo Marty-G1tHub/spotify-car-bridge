@@ -1,6 +1,6 @@
 # SpotifyCarBridge
 
-`v1.1.0` / `versionCode 10100`
+`v1.2.0` / `versionCode 10200`
 
 面向 OPPO Car+ 与 Spotify 的 LSPosed 媒体浏览与同步歌词互操作桥接模块。模块在已安装的 Car+ 与 Spotify 进程内做结构适配，让车机把 Spotify 当作认证媒体应用，并显示车机媒体布局与同步歌词。
 
@@ -11,9 +11,9 @@
 - 基于调用方包名，并用 `PackageManager.getPackagesForUid` 核对 UID 实际拥有的包，对 `onGetRoot` 所在信任路径做局部兼容放行。
 - Car+ 车机四菜单双参数兼容，同时支持 13 参与 14 参 `HomeConfig`。
 - Car+ 歌词 UI 白名单跨版本结构解锁，适配普通与沉浸式 `LrcView`。
-- 主动同步歌词拉取：仅使用 LRCLIB 公开接口；进程内最多缓存 32 首，时间戳规范为 3 位毫秒；已有的原生被动捕获优先保留。搜索结果必须对上曲名和歌手，并拒绝伴奏、翻唱、Live、Remix 等版本不一致的候选。
-- Spotify 进程稳定性守卫：只拒绝 `com.android.systemui` 在 media3 API23 媒体浏览路径上的连接，避免主线程空等；会话尚未就绪时，对 `UninitializedPropertyAccessException` 做有限次同线程重试。Car+ 不在拒绝范围内。
-- 结构识别结果按 APK 指纹缓存在目标应用的私有 cache 目录，加快进程重启后的钩子安装。缓存不含歌词或账号。
+- 主动同步歌词拉取：仅使用 LRCLIB 公开接口；进程内最多缓存 32 首，时间戳规范为 3 位毫秒；已有的原生被动捕获优先保留。搜索结果必须对上曲名和歌手，并拒绝伴奏、翻唱、Live、Remix 等版本不一致的候选。版本标签只比较曲名，不因歌手名里带有 Live、Cover、Acoustic 而误拒。连续切歌会放弃尚未返回的旧请求。`/api/get` 的同步歌词时长容差与搜索一致，约 8 秒。
+- Spotify 进程稳定性守卫：只拒绝 `com.android.systemui` 在 media3 API23 媒体浏览路径上的连接，避免主线程空等。`onGetRoot` 沿媒体服务父类查找，不依赖某一层恰好声明该方法。会话尚未就绪时，对 `UninitializedPropertyAccessException` 做有限次同线程重试；新的播放指令会取消还没执行的旧重试。回调钩子整组安装，失败则回滚。Car+ 不在拒绝范围内。
+- 结构识别结果按 APK 指纹缓存在目标应用的私有 cache 目录，加快进程重启后的钩子安装。同一份缓存的读、改、写使用同一把锁，避免并发更新丢掉字段。缓存不含歌词或账号。
 - 车机迷你控制胶囊左移、循环 / 随机切换，以及原生收藏状态桥接。
 
 ## 产品边界与明确不做（Non-Goals & Boundaries）
@@ -39,7 +39,7 @@ LSPosed 作用域仅限 `com.oplus.ocar` 与 `com.spotify.music`。模块本身�
 
 - Android 10 及以上（API 29+，`minSdk 29`，`targetSdk 35`）
 - LSPosed（`libxposed API 100+`；模块元数据声明 `minApiVersion=100`）
-- 已在真机确认的范围仍是 v1.0.0 的媒体浏览与同步歌词：OPPO Car+ `17.32.x` / `17.33.1` / `17.33.2`，Spotify `9.2.x`。v1.1.0 新增的严格歌词匹配与稳定性守卫已由单元测试覆盖，尚未单独完成上车验收。
+- 已在真机确认的范围仍是 v1.0.0 的媒体浏览与同步歌词：OPPO Car+ `17.32.x` / `17.33.1` / `17.33.2`，Spotify `9.2.x`。v1.1.0 的严格歌词匹配与稳定性守卫，以及 v1.2.0 的守卫安装、缓存并发、歌词误拒和 DEX 载荷扫描修复，已由单元测试覆盖，尚未单独完成上车验收。
 
 其他车机系统、其他 Spotify 渠道包，以及上述范围之外的版本，不在本仓库的兼容承诺内。
 

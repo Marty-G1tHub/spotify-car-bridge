@@ -284,19 +284,48 @@ final class DexStructureScanner {
         }
     }
 
-    /** Walk insns; collect const-string / const-string/jumbo / const-class indices. */
-    private static void collectCodeRefs(
+    /** Walk insns; collect const-string / const-string/jumbo / const-class indices (with payload skip and bounds check). */
+    static void collectCodeRefs(
             byte[] dex, int codeOff, Set<Integer> strRefs, Set<Integer> typeRefs) {
-        if (codeOff <= 0) {
+        if (codeOff <= 0 || codeOff + 16 > dex.length) {
             return;
         }
         ByteBuffer buf = ByteBuffer.wrap(dex).order(ByteOrder.LITTLE_ENDIAN);
         int insnsSize = buf.getInt(codeOff + 12);
+        if (insnsSize <= 0) {
+            return;
+        }
         int start = codeOff + 16;
-        int end = start + insnsSize * 2;
+        long endLong = (long) start + (long) insnsSize * 2L;
+        if (endLong > dex.length) {
+            return;
+        }
+        int end = (int) endLong;
         int pos = start;
         while (pos + 2 <= end) {
-            int op = dex[pos] & 0xff;
+            int unit = buf.getShort(pos) & 0xffff;
+            // Skip Dalvik switch/array pseudo-instruction payloads cleanly.
+            if (unit == 0x0100 && pos + 4 <= end) { // packed-switch-payload
+                int size = buf.getShort(pos + 2) & 0xffff;
+                pos += (size * 2 + 4) * 2;
+                continue;
+            }
+            if (unit == 0x0200 && pos + 4 <= end) { // sparse-switch-payload
+                int size = buf.getShort(pos + 2) & 0xffff;
+                pos += (size * 4 + 2) * 2;
+                continue;
+            }
+            if (unit == 0x0300 && pos + 8 <= end) { // fill-array-data-payload
+                int elemWidth = buf.getShort(pos + 2) & 0xffff;
+                int size = buf.getInt(pos + 4);
+                if (size < 0) break;
+                long dataUnits = ((long) size * (long) elemWidth + 1L) / 2L;
+                long nextPos = (long) pos + (4L + dataUnits) * 2L;
+                if (nextPos > end) break;
+                pos = (int) nextPos;
+                continue;
+            }
+            int op = unit & 0xff;
             if (op == 0x1a && pos + 4 <= end) { // const-string
                 strRefs.add(buf.getShort(pos + 2) & 0xffff);
                 pos += 4;

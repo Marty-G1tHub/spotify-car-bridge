@@ -28,6 +28,8 @@ SpotifyCarBridge 是一个作用域受限的 LSPosed 模块，只声明作用于
 
 v1.1.0 起，选用搜索结果前会核对返回的曲名、歌手、是否伴奏，以及翻唱 / Live / Remix 等版本标签。核对失败就放弃这次主动歌词。请求字段没有增加。
 
+v1.2.0 起，版本标签只比较曲名，避免歌手名本身含有 Live、Cover 或 Acoustic 时被误拒。`/api/get` 的同步歌词时长容差与搜索一致，约 8 秒。连续切歌时，尚未返回的旧请求不再写入缓存。这些改动不增加请求字段。
+
 结构识别坐标会写入目标应用私有 cache 目录中的 `scb-hook-cache-v1.properties`。内容只有 APK 路径、大小、修改时间、模块 versionCode，以及已解析的类名和方法名。不含歌词、账号或硬件标识。APK 或模块版本对不上就整份丢弃，安装钩子前仍校验反射签名。
 
 稳定性守卫只拒绝包名为 `com.android.systemui` 的 media3 API23 媒体浏览连接，并只吞掉会话未初始化时的 `UninitializedPropertyAccessException`。这是收窄故障路径，不向其他 UID 开放 Spotify 媒体根节点。
@@ -42,4 +44,4 @@ v1.1.0 起，选用搜索结果前会核对返回的曲名、歌手、是否伴�
 
 请使用本仓库 GitHub Security Advisories 私下报告安全问题（仓库主页 → Security → Report a vulnerability）。在补丁发布前，不要在公开 Issue 中粘贴可复现的利用细节、账号数据或仍有效的绕过步骤。
 
-报告时请写明模块版本（当前为 `1.1.0` / `10100`）、LSPosed 版本、Car+ 与 Spotify 的版本号，以及问题属于权限扩大、数据外传、签名篡改还是崩溃。本项目不设赏金。
+报告时请写明模块版本（当前为 `1.2.0` / `10200`）、LSPosed 版本、Car+ 与 Spotify 的版本号，以及问题属于权限扩大、数据外传、签名篡改还是崩溃。本项目不设赏金。

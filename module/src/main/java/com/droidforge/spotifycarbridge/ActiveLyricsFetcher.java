@@ -16,6 +16,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.regex.Matcher;
@@ -59,6 +60,7 @@ final class ActiveLyricsFetcher {
     private final ExecutorService executor;
     private final LinkedHashMap<String, Long> attempts = new LinkedHashMap<>();
     private final StageNotes notes = new StageNotes(16, "FETCH", "HIT", "MISS", "ERROR");
+    private final AtomicReference<String> latestRequestedUri = new AtomicReference<>();
 
     ActiveLyricsFetcher(BiConsumer<String, LyricsValue> sink, Consumer<String> log) {
         this.sink = sink;
@@ -87,6 +89,7 @@ final class ActiveLyricsFetcher {
                 attempts.remove(attempts.keySet().iterator().next());
             }
         }
+        latestRequestedUri.set(uri);
         String cleanAlbum = album == null ? "" : album.trim();
         try {
             executor.execute(() -> fetch(uri, cleanTitle, cleanArtist, cleanAlbum, durationMs));
@@ -95,7 +98,13 @@ final class ActiveLyricsFetcher {
         }
     }
 
+    boolean isSuperseded(String uri) {
+        String latest = latestRequestedUri.get();
+        return latest != null && !latest.equals(uri);
+    }
+
     private void fetch(String uri, String title, String artist, String album, long durationMs) {
+        if (isSuperseded(uri)) return;
         try {
             if (notes.allow("FETCH")) {
                 log.accept("LYRICS_ACTIVE fetching=true source=lrclib (no URI/text)");
@@ -103,6 +112,7 @@ final class ActiveLyricsFetcher {
             // 1) Exact match via /api/get
             LyricsValue value = queryGet(uri, title, artist, album, durationMs);
             String source = "get";
+            if (isSuperseded(uri)) return;
             // 2) Fallback via /api/search with cleaned title + primary artist
             if (value == null || value.whole == null) {
                 LyricsValue searched = querySearch(uri, title, artist, durationMs);
@@ -111,6 +121,7 @@ final class ActiveLyricsFetcher {
                     source = "search";
                 }
             }
+            if (isSuperseded(uri)) return;
             // 3) Third-level fallback via /api/search?q=<title> <artist>
             if (value == null || value.whole == null) {
                 LyricsValue searchedQ = queryFullTextSearch(uri, title, artist, durationMs);
@@ -119,6 +130,7 @@ final class ActiveLyricsFetcher {
                     source = "search_q";
                 }
             }
+            if (isSuperseded(uri)) return;
             if (value != null) {
                 sink.accept(uri, value);
                 if (notes.allow("HIT")) {
@@ -148,14 +160,27 @@ final class ActiveLyricsFetcher {
             sb.append("&duration=").append(Math.round(durationMs / 1000.0));
         }
         String body = httpGet(sb.toString());
+        return parseGetResponse(uri, body, durationMs);
+    }
+
+    /** Pure parser for /api/get responses, unit-tested: applies the same synced (8s) and plain (10s) duration bounds as /api/search. */
+    static LyricsValue parseGetResponse(String uri, String body, long durationMs) {
         if (body == null || extractJsonBoolean(body, "instrumental")) return null;
+        String synced = extractJsonString(body, "syncedLyrics");
+        String plain = extractJsonString(body, "plainLyrics");
         if (durationMs > 0) {
             double dur = extractJsonNumber(body, "duration");
-            if (dur > 0 && Math.abs(dur - durationMs / 1000.0) > MAX_PLAIN_DURATION_DIFF_SEC) {
-                return null;
+            if (dur > 0) {
+                double diff = Math.abs(dur - durationMs / 1000.0);
+                if (synced != null && !synced.trim().isEmpty() && diff > MAX_SYNCED_DURATION_DIFF_SEC) {
+                    synced = null;
+                }
+                if (diff > MAX_PLAIN_DURATION_DIFF_SEC) {
+                    return null;
+                }
             }
         }
-        return parseLrcToValue(uri, extractJsonString(body, "syncedLyrics"), extractJsonString(body, "plainLyrics"));
+        return parseLrcToValue(uri, synced, plain);
     }
 
     private LyricsValue querySearch(String uri, String rawTitle, String rawArtist, long durationMs) throws Exception {
@@ -391,7 +416,9 @@ final class ActiveLyricsFetcher {
 
     static boolean hasVersionTagMismatch(String expectedTitle, String candTitle, String candArtist) {
         String expLow = nfkcLower(expectedTitle);
-        String candLow = nfkcLower(candTitle) + " " + nfkcLower(candArtist);
+        // Compare version qualifiers symmetrically against titles only. Including the candidate
+        // artist would reject artists whose name itself contains Live, Cover, or Acoustic.
+        String candLow = nfkcLower(candTitle);
         for (String tag : VERSION_TAGS) {
             boolean inExp = containsTag(expLow, tag);
             boolean inCand = containsTag(candLow, tag);

@@ -32,7 +32,7 @@ final class CarPlusModeBridge {
     private int notes;
     private boolean metadataShapeLogged;
     private String lastModeCapSignature;
-    private String lastRefreshSignature;
+    private final WeakIdentityRegistry<String> lastRefreshByController = new WeakIdentityRegistry<>();
     private final Handler main=new Handler(Looper.getMainLooper());
 
     CarPlusModeBridge(ClassLoader cl,File apk,Consumer<String> log) throws Exception {
@@ -210,6 +210,19 @@ final class CarPlusModeBridge {
         if(n.equals("PLAY_MODE_LIST")) return 2;
         return null;
     }
+    private String mediaKey(Object raw) {
+        try {
+            Bundle b = (Bundle) metadataGetBundle.invoke(raw);
+            if (b == null) return "";
+            String id = b.getString("android.media.metadata.MEDIA_ID");
+            if (id != null && !id.isEmpty()) return id;
+            String title = b.getString("android.media.metadata.TITLE");
+            String artist = b.getString("android.media.metadata.ARTIST");
+            return (title == null ? "" : title) + "\0" + (artist == null ? "" : artist);
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
     void refresh(Object cb) {
         refresh(cb, false);
     }
@@ -219,12 +232,16 @@ final class CarPlusModeBridge {
             try {
                 Object o=callbackOwner.get(cb),c=controllerField.get(o);
                 if(c!=null && "com.spotify.music".equals(pkg(c))) {
-                    // 0.3.18: dedupe removed. The 0.3.17 signature was global (not per
-                    // controller/track), so after a Spotify restart or a new track with the same
-                    // actions/repeat/shuffle Car+ never received refreshed mode metadata. Restore
-                    // the device-accepted 0.3.16 behaviour: always re-dispatch.
+                    // Per controller and media id. A restart or a new track still refreshes.
+                    // Unchanged playback-state callbacks do not rebuild the same metadata.
                     Object raw=controllerGetMetadata.invoke(c);
-                    if(raw!=null) changed.invoke(cb,raw);
+                    if(raw==null) return;
+                    String sig = capabilitySignature(c) + "|" + mediaKey(raw);
+                    if (onlyIfCapabilityChanged && sig.equals(lastRefreshByController.get(c))) {
+                        return;
+                    }
+                    lastRefreshByController.put(c, sig);
+                    changed.invoke(cb,raw);
                 }
             } catch(Throwable t) { note("MODE_SKIP refresh "+t.getClass().getSimpleName()); }
         });
