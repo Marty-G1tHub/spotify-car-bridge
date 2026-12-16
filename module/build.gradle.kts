@@ -24,8 +24,8 @@ android {
         applicationId = "com.droidforge.spotifycarbridge"
         minSdk = 29
         targetSdk = 35
-        versionCode = 10200
-        versionName = "1.2.0"
+        versionCode = 10201
+        versionName = "1.2.1"
     }
 
     signingConfigs {
