@@ -1,6 +1,6 @@
 # SpotifyCarBridge
 
-`v1.2.0` / `versionCode 10200`
+`v1.2.1` / `versionCode 10201`
 
 面向 OPPO Car+ 与 Spotify 的 LSPosed 媒体浏览与同步歌词互操作桥接模块。模块在已安装的 Car+ 与 Spotify 进程内做结构适配，让车机把 Spotify 当作认证媒体应用，并显示车机媒体布局与同步歌词。
 
@@ -39,7 +39,7 @@ LSPosed 作用域仅限 `com.oplus.ocar` 与 `com.spotify.music`。模块本身�
 
 - Android 10 及以上（API 29+，`minSdk 29`，`targetSdk 35`）
 - LSPosed（`libxposed API 100+`；模块元数据声明 `minApiVersion=100`）
-- 已在真机确认的范围仍是 v1.0.0 的媒体浏览与同步歌词：OPPO Car+ `17.32.x` / `17.33.1` / `17.33.2`，Spotify `9.2.x`。v1.1.0 的严格歌词匹配与稳定性守卫，以及 v1.2.0 的守卫安装、缓存并发、歌词误拒和 DEX 载荷扫描修复，已由单元测试覆盖，尚未单独完成上车验收。
+- 已在真机确认的范围：v1.0.0 的媒体浏览与同步歌词（OPPO Car+ `17.32.x` / `17.33.1` / `17.33.2`，Spotify `9.2.x`）；v1.2.1 所含修复（PR #3 + PR #5）已于 2026-12-16 在 OnePlus PLK110 / Android 17 / Car+ `17.33.2_0cdc398_202612021214` / Spotify `9.2.10.3028` 上车验收（守卫拦截、冷启动 DEX 缓存命中、主动 LRCLIB 连续 3 首推送，详见 Issue #4）。繁简折叠回退路径与 Spotify 被动在线抓词未在该次验收中覆盖。
 
 其他车机系统、其他 Spotify 渠道包，以及上述范围之外的版本，不在本仓库的兼容承诺内。
 
